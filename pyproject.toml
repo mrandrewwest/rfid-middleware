@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rfid-middleware"
+version = "0.1.0"
+description = "Local RFID middleware for Impinj R700 readers"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi==0.115.12",
+    "uvicorn[standard]==0.34.0",
+    "sqlalchemy[asyncio]==2.0.39",
+    "asyncpg==0.30.0",
+    "alembic==1.14.1",
+    "aiomqtt==2.3.0",
+    "pydantic==2.10.6",
+    "pydantic-settings==2.8.1",
+    "pyyaml==6.0.2",
+    "structlog==25.1.0",
+    "prometheus-client==0.21.1",
+    "httpx==0.28.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==8.3.4",
+    "pytest-asyncio==0.25.3",
+    "pytest-cov==6.0.0",
+    "httpx==0.28.1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rfid_middleware"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100

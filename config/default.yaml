@@ -1,0 +1,50 @@
+mqtt:
+  host: mosquitto
+  port: 1883
+  # Topic pattern for Impinj R700 tag reads
+  # {reader_name} is replaced per-reader
+  topic_pattern: "impinj/{reader_name}/tag_read"
+  # Subscribe to all readers by default
+  topics:
+    - "impinj/+/tag_read"
+  qos: 1
+  client_id: rfid-middleware
+
+database:
+  url: "postgresql+asyncpg://rfid:rfid_dev_password@timescaledb:5432/rfid_middleware"
+  pool_size: 10
+  max_overflow: 20
+  echo: false
+
+pipeline:
+  stages:
+    - name: deduplication
+      enabled: true
+      config:
+        window_ms: 1000
+    - name: rssi_filter
+      enabled: true
+      config:
+        min_rssi: -70
+    # - name: epc_enrichment
+    #   enabled: false
+    #   config: {}
+    # - name: zone_aggregation
+    #   enabled: false
+    #   config: {}
+
+readers: []
+  # Example reader config:
+  # - name: reader-dock-1
+  #   host: 192.168.1.100
+  #   port: 14150
+  #   preset: max_throughput
+  #   antennas: [1, 2, 3, 4]
+
+api:
+  host: "0.0.0.0"
+  port: 8000
+
+logging:
+  level: INFO
+  format: json
