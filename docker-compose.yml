@@ -8,6 +8,11 @@ services:
       - ./config/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - mosquitto_data:/mosquitto/data
       - mosquitto_log:/mosquitto/log
+    healthcheck:
+      test: ["CMD", "mosquitto_sub", "-t", "$$SYS/#", "-C", "1", "-i", "healthcheck", "-W", "3"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
   timescaledb:
@@ -37,7 +42,7 @@ services:
       - ./config:/app/config:ro
     depends_on:
       mosquitto:
-        condition: service_started
+        condition: service_healthy
       timescaledb:
         condition: service_healthy
     restart: unless-stopped

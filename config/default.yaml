@@ -9,29 +9,83 @@ mqtt:
     - "impinj/+/tag_read"
   qos: 1
   client_id: rfid-middleware
+  reconnect_interval_seconds: 5.0
 
 database:
   url: "postgresql+asyncpg://rfid:rfid_dev_password@timescaledb:5432/rfid_middleware"
   pool_size: 10
   max_overflow: 20
   echo: false
+  retention:
+    enabled: true
+    raw_reads_retention_days: 30
+    zone_events_retention_days: 90
+    zone_summaries_retention_days: 365
+    check_interval_hours: 6.0
+    run_at_startup: true
 
 pipeline:
   stages:
     - name: deduplication
+      type: dedup
       enabled: true
       config:
-        window_ms: 1000
-    - name: rssi_filter
+        window_seconds: 5.0
+        prune_interval_seconds: 30.0
+        max_keys: null
+        key_fields: ["epc", "antenna_port", "reader_name"]
+
+    - name: filtering
+      type: filter
       enabled: true
       config:
-        min_rssi: -70
-    # - name: epc_enrichment
-    #   enabled: false
-    #   config: {}
-    # - name: zone_aggregation
-    #   enabled: false
-    #   config: {}
+        logic: "AND"
+        rules:
+          - type: rssi_threshold
+            name: "min-signal-strength"
+            min_rssi: -70.0
+          - type: epc_pattern
+            name: "company-prefix"
+            pattern: "^E280"
+            mode: include
+
+    - name: enrichment
+      type: enrichment
+      enabled: true
+      config:
+        cache_refresh_interval_seconds: 60.0
+        unknown_epc_action: "pass"
+        preload_on_start: true
+
+    # Uncomment and configure to enable zone detection, live tag tracking,
+    # WebSocket zone events, and webhook notifications.
+    # - name: aggregation
+    #   type: aggregation
+    #   enabled: true
+    #   config:
+    #     tag_timeout_seconds: 300.0
+    #     zones:
+    #       - name: "dock-door-1"
+    #         zone_type: "portal"
+    #         description: "Receiving dock entrance"
+    #         readers: ["reader-dock-01"]
+    #         antenna_ports: [1, 2]
+    #       - name: "warehouse-floor"
+    #         zone_type: "floor"
+    #         description: "Main warehouse area"
+    #         readers: []        # empty = match any reader
+    #         antenna_ports: []  # empty = match any port
+
+    - name: db_writer
+      type: db_writer
+      enabled: true
+      config:
+        batch_size: 100
+        flush_interval_seconds: 2.0
+        max_buffer_size: 10000
+        retry_attempts: 3
+        retry_delay_seconds: 1.0
+        enable_wal: false
 
 readers: []
   # Example reader config:

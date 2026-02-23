@@ -4,8 +4,35 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, Field
+
+
+class EnrichmentData(BaseModel):
+    """Business metadata attached to a tag read by the enrichment stage.
+
+    ``matched=True`` indicates the EPC was found in the item master.  It is
+    redundant with the parent event's ``enrichment`` field being non-None, but
+    explicit for downstream consumers that receive the dict representation.
+
+    Design note — single-model vs subclass approach:
+    We add ``enrichment`` directly to ``TagReadEvent`` (progressive enrichment)
+    rather than creating a separate ``EnrichedTagReadEvent`` subclass.  A
+    subclass would be type-safe at the boundary but would require Union types in
+    stage signatures or a ``# type: ignore`` in the engine.  The progressive
+    approach keeps the pipeline typed on one event type throughout, at the cost
+    of carrying a None-valued field before the enrichment stage runs.
+    """
+
+    sku: str | None = None
+    product_name: str | None = None
+    category: str | None = None
+    description: str | None = None
+    location: str | None = None
+    owner: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    matched: bool = True
 
 
 class TagReadEvent(BaseModel):
@@ -19,12 +46,24 @@ class TagReadEvent(BaseModel):
     frequency: float | None = None
     timestamp: datetime = Field(default_factory=datetime.utcnow)
     reader_name: str = Field(alias="readerName", default="unknown")
+    enrichment: EnrichmentData | None = None
+    # Populated by the aggregation stage once zone detection has run.
+    # None means the read was not mapped to any configured zone.
+    zone: str | None = None
 
     model_config = {"populate_by_name": True}
 
 
 class PipelineStage(ABC):
     """Abstract base class for a processing pipeline stage."""
+
+    #: Human-readable name set by the engine from the YAML ``name`` field.
+    #: Defaults to the empty string when constructed outside of the engine.
+    name: str = ""
+
+    #: Runtime enable/disable flag.  When ``False``, the engine passes events
+    #: through this stage unchanged without calling ``process()``.
+    enabled: bool = True
 
     @abstractmethod
     async def process(self, events: list[TagReadEvent]) -> list[TagReadEvent]:

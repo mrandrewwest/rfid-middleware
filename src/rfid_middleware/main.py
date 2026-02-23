@@ -2,39 +2,145 @@
 
 from __future__ import annotations
 
-import asyncio
+import time
 from contextlib import asynccontextmanager
 
 import structlog
 import uvicorn
+from fastapi import FastAPI
 
+from rfid_middleware import __version__
 from rfid_middleware.api.app import create_app
+from rfid_middleware.api.subscriptions import SubscriptionManager
+from rfid_middleware.api.webhooks.manager import WebhookManager
 from rfid_middleware.config.settings import load_settings
-from rfid_middleware.database.session import close_engine, init_engine
+from rfid_middleware.database.repositories.item_master import ItemMasterRepository
+from rfid_middleware.database.repositories.tag_reads import TagReadRepository
+from rfid_middleware.database.repositories.zone_events import ZoneEventRepository
+from rfid_middleware.database.retention import RetentionManager
+from rfid_middleware.database.session import close_engine, get_session_factory, init_engine
+from rfid_middleware.ingest.mqtt_subscriber import MqttSubscriber
 from rfid_middleware.observability.logging import setup_logging
+from rfid_middleware.pipeline import engine as pipeline_module
+from rfid_middleware.pipeline.engine import PipelineEngine
+from rfid_middleware.pipeline.stages.aggregation.stage import AggregationConfig, AggregationStage
+from rfid_middleware.pipeline.stages.db_writer import DatabaseWriterStage, DbWriterConfig
+from rfid_middleware.pipeline.stages.enrichment import EnrichmentConfig, EnrichmentStage
 
 logger = structlog.get_logger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(app):
+async def lifespan(app: FastAPI):
     """Manage application startup and shutdown."""
     settings = load_settings()
 
     # Initialize structured logging
     setup_logging(level=settings.logging.level, fmt=settings.logging.format)
 
-    # Initialize database
+    # Initialize database (critical — let errors propagate)
     init_engine(settings.database)
     logger.info("database_initialized")
 
-    # TODO: Start MQTT subscriber
-    # TODO: Initialize pipeline engine
+    # Create the subscription manager — must exist before the db_writer builder is
+    # registered so the closure captures it.  Stored on app.state so SSE/WS routes
+    # can retrieve it via get_subscription_manager().
+    subscription_manager = SubscriptionManager()
+    app.state.subscription_manager = subscription_manager
 
-    logger.info("middleware_started", version="0.1.0")
+    # Create the webhook manager.  Started before the pipeline so zone events
+    # emitted at startup have a delivery loop ready.
+    webhook_manager = WebhookManager()
+    await webhook_manager.start()
+    app.state.webhook_manager = webhook_manager
+
+    # Wire the webhook manager into the subscription manager so tag reads also
+    # trigger tag_first_seen webhooks.
+    subscription_manager.set_webhook_manager(webhook_manager)
+
+    # Start the data retention manager (non-critical — app still starts on failure)
+    item_master_repo = ItemMasterRepository(get_session_factory())
+    tag_read_repo = TagReadRepository(get_session_factory())
+    zone_event_repo = ZoneEventRepository(get_session_factory())
+
+    retention_manager = RetentionManager(
+        config=settings.database.retention,
+        tag_read_repo=tag_read_repo,
+    )
+    try:
+        await retention_manager.start()
+    except Exception:
+        logger.exception("retention_manager_start_failed")
+
+    # Register pipeline stage builders as closures so runtime dependencies
+    # (repositories, managers) are captured and YAML ordering is preserved.
+
+    def _build_enrichment(cfg: dict) -> EnrichmentStage:
+        return EnrichmentStage(config=EnrichmentConfig(**cfg), repository=item_master_repo)
+
+    def _build_aggregation(cfg: dict) -> AggregationStage:
+        return AggregationStage(
+            config=AggregationConfig(**cfg),
+            zone_event_repo=zone_event_repo,
+            subscription_manager=subscription_manager,
+            webhook_manager=webhook_manager,
+        )
+
+    def _build_db_writer(cfg: dict) -> DatabaseWriterStage:
+        return DatabaseWriterStage(
+            config=DbWriterConfig(**cfg),
+            repository=tag_read_repo,
+            subscription_manager=subscription_manager,
+        )
+
+    pipeline_module.STAGE_BUILDERS["enrichment"] = _build_enrichment
+    pipeline_module.STAGE_BUILDERS["aggregation"] = _build_aggregation
+    pipeline_module.STAGE_BUILDERS["db_writer"] = _build_db_writer
+
+    # Initialize pipeline engine from config
+    pipeline = PipelineEngine.from_config(settings.pipeline)
+    await pipeline.start()
+    app.state.pipeline = pipeline
+
+    # Initialize MQTT subscriber (non-critical — app still starts if broker unreachable)
+    try:
+        subscriber = MqttSubscriber(settings.mqtt, pipeline)
+        await subscriber.start()
+        app.state.mqtt_subscriber = subscriber
+        logger.info(
+            "mqtt_subscriber_started",
+            host=settings.mqtt.host,
+            port=settings.mqtt.port,
+        )
+    except Exception:
+        logger.exception("mqtt_subscriber_start_failed")
+        app.state.mqtt_subscriber = None
+
+    # Expose key objects on app.state for use by API route handlers.
+    app.state.settings = settings
+    app.state.retention_manager = retention_manager
+    app.state.start_time = time.time()
+
+    logger.info("middleware_started", version=__version__, mqtt_host=settings.mqtt.host)
     yield
 
-    # Shutdown
+    # Shutdown: stop MQTT first (no new events), then retention, then pipeline,
+    # then webhook manager, then DB.
+    subscriber = getattr(app.state, "mqtt_subscriber", None)
+    if subscriber is not None:
+        logger.info("stopping_mqtt_subscriber")
+        await subscriber.stop()
+
+    logger.info("stopping_retention_manager")
+    await retention_manager.stop()
+
+    logger.info("stopping_pipeline")
+    await pipeline.stop()
+
+    logger.info("stopping_webhook_manager")
+    await webhook_manager.stop()
+
+    logger.info("closing_database_engine")
     await close_engine()
     logger.info("middleware_stopped")
 
@@ -43,8 +149,7 @@ def main() -> None:
     """Create the app and run uvicorn."""
     settings = load_settings()
 
-    app = create_app()
-    app.router.lifespan_context = lifespan
+    app = create_app(lifespan=lifespan)
 
     uvicorn.run(
         app,
