@@ -87,6 +87,63 @@ pipeline:
         retry_delay_seconds: 1.0
         enable_wal: false
 
+plugins:
+  # Directory (relative to project root, or absolute) containing .py plugin files.
+  directory: "plugins"
+  # Master switch: set to false to skip all plugins without removing their config.
+  enabled: true
+  # Error-tolerance policy applied to all plugin stages.
+  error_tolerance:
+    # Auto-disable a plugin after this many consecutive process() exceptions.
+    max_consecutive_errors: 10
+    # Set to false to log errors but never auto-disable the plugin.
+    disable_on_error: true
+    # Log batch size at the time of each plugin error (useful for debugging).
+    log_events_on_error: true
+  # Legacy append-mode plugins.  Empty by default.
+  # Prefer declaring plugins directly in pipeline.stages with type: plugin
+  # so they are interleaved with built-in stages at the correct position.
+  stages: []
+  #
+  # --- Interleaving example (pipeline.stages, preferred) ----------------
+  # pipeline:
+  #   stages:
+  #     - name: deduplication
+  #       type: dedup
+  #       ...
+  #     - name: "custom-pre-filter"     # <-- plugin between dedup and filter
+  #       type: plugin
+  #       file: "pre_filter.py"
+  #       class_name: "PreFilterPlugin"
+  #       enabled: true
+  #       config:
+  #         allowed_prefixes: ["E280"]
+  #     - name: filtering
+  #       type: filter
+  #       ...
+  #
+  # --- Append-mode example (plugins.stages, legacy) ---------------------
+  # stages:
+  #   - name: "custom-alert"
+  #     type: plugin
+  #     file: "alert_plugin.py"
+  #     class_name: "AlertPlugin"
+  #     enabled: true
+  #     config:
+  #       alert_threshold: -30.0
+  #       alert_url: "http://localhost:9090/alerts"
+  #
+  # --- Installed-package plugin -----------------------------------------
+  #   - name: "category-router"
+  #     type: plugin
+  #     module: "my_plugins.category_router"
+  #     class_name: "CategoryRouter"
+  #     enabled: true
+  #     config:
+  #       routing_table:
+  #         apparel: "zone-fitting-rooms"
+  #         electronics: "zone-display"
+
 readers: []
   # Example reader config:
   # - name: reader-dock-1

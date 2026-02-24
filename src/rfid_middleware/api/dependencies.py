@@ -149,3 +149,22 @@ def get_webhook_manager(request: Request) -> Any:
     if mgr is None:
         raise HTTPException(status_code=503, detail="Webhook manager not initialized")
     return mgr
+
+
+def get_plugin_registry(request: Request) -> Any:
+    """Return the PluginRegistry stored on app.state, or raise 503.
+
+    Returns ``Any`` to avoid a runtime import in the dependency layer.
+    """
+    registry: Any = getattr(request.app.state, "plugin_registry", None)
+    if registry is None:
+        raise HTTPException(status_code=503, detail="Plugin registry not initialized")
+    return registry
+
+
+def get_plugin_loader(request: Request) -> Any:
+    """Return the PluginLoader stored on app.state, or ``None`` if plugins disabled.
+
+    Returns ``Any`` to avoid a runtime import in the dependency layer.
+    """
+    return getattr(request.app.state, "plugin_loader", None)

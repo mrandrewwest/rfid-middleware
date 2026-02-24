@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(docker ps:*)",
+      "Bash(docker cp:*)",
+      "Bash(MSYS_NO_PATHCONV=1 docker cp:*)",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -Command \"& ''C:\\\\Program Files\\\\Docker\\\\Docker\\\\resources\\\\bin\\\\docker.exe'' cp ''C:\\\\Users\\\\mrand\\\\Code\\\\Middleware\\\\tests\\\\test_ingest_models.py'' middleware-middleware-1:/app/tests/\")",
+      "Bash(python -m pytest:*)",
+      "Bash(python:*)",
+      "Bash(npm install:*)",
+      "Bash(where:*)",
+      "Bash(where npm:*)",
+      "Read(//c/Users/mrand/AppData/Roaming/**)",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -Command \"winget install OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements\")",
+      "Bash(export PATH=\"/c/Program Files/nodejs:$PATH\")",
+      "Bash(node --version:*)",
+      "Bash(npm --version:*)",
+      "Bash(npm run build:*)"
+    ],
+    "additionalDirectories": [
+      "C:\\Users\\mrand\\.claude\\projects\\c--Users-mrand-Code-Middleware\\memory",
+      "c:\\Users\\mrand\\Code\\Middleware\\src\\rfid_middleware\\pipeline\\stages",
+      "c:\\Users\\mrand\\Code\\Middleware\\plugins"
+    ]
+  }
+}

@@ -157,6 +157,33 @@ class SystemStatusResponse(BaseModel):
     version: str
 
 
+class PluginResponse(BaseModel):
+    """Runtime metadata for a single loaded plugin."""
+
+    name: str
+    class_name: str
+    source: str
+    enabled: bool
+    status: Literal["active", "disabled", "error"]
+    loaded_at: datetime
+    error: str | None
+    event_count: int
+    config: dict[str, Any]
+
+
+class PluginStatsResponse(BaseModel):
+    """Processing statistics for a single plugin stage."""
+
+    name: str
+    events_processed: int
+    events_passed: int
+    events_filtered: int
+    errors: int
+    avg_process_time_ms: float
+    last_error: str | None
+    last_error_at: datetime | None
+
+
 class ErrorResponse(BaseModel):
     """Standard error body returned on 4xx / 5xx responses."""
 

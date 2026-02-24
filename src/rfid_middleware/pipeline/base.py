@@ -65,7 +65,19 @@ class PipelineStage(ABC):
     #: through this stage unchanged without calling ``process()``.
     enabled: bool = True
 
+    #: Stage type identifier used by the plugin registry and introspection.
+    #: Built-in stages override this with their registry key (e.g. ``"dedup"``).
+    #: Plugin stages default to ``"custom"``; override to give plugins a
+    #: distinct type name visible in ``/api/v1/system/pipeline``.
+    stage_type: str = "custom"
+
     @abstractmethod
     async def process(self, events: list[TagReadEvent]) -> list[TagReadEvent]:
         """Process a batch of tag read events. Return the (possibly filtered) events."""
         ...
+
+    async def start(self) -> None:
+        """Called when the pipeline starts. Override for setup logic."""
+
+    async def stop(self) -> None:
+        """Called when the pipeline shuts down. Override for cleanup logic."""

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
+import httpx
 import structlog
 import uvicorn
 from fastapi import FastAPI
@@ -22,7 +24,9 @@ from rfid_middleware.database.session import close_engine, get_session_factory, 
 from rfid_middleware.ingest.mqtt_subscriber import MqttSubscriber
 from rfid_middleware.observability.logging import setup_logging
 from rfid_middleware.pipeline import engine as pipeline_module
-from rfid_middleware.pipeline.engine import PipelineEngine
+from rfid_middleware.pipeline.context import PluginContext
+from rfid_middleware.pipeline.engine import PipelineEngine, PluginErrorPolicy
+from rfid_middleware.pipeline.plugins import PluginLoader, PluginRegistry
 from rfid_middleware.pipeline.stages.aggregation.stage import AggregationConfig, AggregationStage
 from rfid_middleware.pipeline.stages.db_writer import DatabaseWriterStage, DbWriterConfig
 from rfid_middleware.pipeline.stages.enrichment import EnrichmentConfig, EnrichmentStage
@@ -97,8 +101,69 @@ async def lifespan(app: FastAPI):
     pipeline_module.STAGE_BUILDERS["aggregation"] = _build_aggregation
     pipeline_module.STAGE_BUILDERS["db_writer"] = _build_db_writer
 
-    # Initialize pipeline engine from config
-    pipeline = PipelineEngine.from_config(settings.pipeline)
+    # Create plugin infrastructure.  The PluginContext and PluginLoader are
+    # constructed unconditionally when plugins are enabled so that type:plugin
+    # entries in pipeline.stages are handled before plugins.stages (legacy).
+    plugin_registry = PluginRegistry()
+    http_client = httpx.AsyncClient(timeout=5.0)
+    plugin_loader: PluginLoader | None = None
+
+    if settings.plugins.enabled:
+        plugin_context = PluginContext(
+            session_factory=get_session_factory(),
+            tag_read_repo=tag_read_repo,
+            item_master_repo=item_master_repo,
+            zone_event_repo=zone_event_repo,
+            http_client=http_client,
+            app_settings=settings,
+            logger=structlog.get_logger("rfid_middleware.plugins"),
+            subscription_manager=subscription_manager,  # type: ignore[arg-type]
+        )
+        plugin_loader = PluginLoader(
+            plugin_directory=Path(settings.plugins.directory),
+            context=plugin_context,
+        )
+
+    # Build error-tolerance policy from settings.
+    error_policy = PluginErrorPolicy(
+        max_consecutive_errors=settings.plugins.error_tolerance.max_consecutive_errors,
+        disable_on_error=settings.plugins.error_tolerance.disable_on_error,
+        log_events_on_error=settings.plugins.error_tolerance.log_events_on_error,
+    )
+
+    # Build the unified pipeline.  Built-in and type:plugin entries in
+    # pipeline.stages are interleaved according to their YAML declaration order.
+    pipeline = PipelineEngine()
+    await pipeline.build_pipeline(
+        stage_configs=settings.pipeline.stages,
+        built_in_factories=pipeline_module.STAGE_BUILDERS,
+        plugin_loader=plugin_loader,
+        plugin_registry=plugin_registry,
+        error_policy=error_policy,
+    )
+
+    # Legacy: plugins.stages is an append-mode fallback for plugins that
+    # should always run after all built-in stages.  Prefer type:plugin entries
+    # in pipeline.stages for interleaving.
+    if settings.plugins.enabled and settings.plugins.stages and plugin_loader is not None:
+        successful, errors = plugin_loader.load_all(settings.plugins.stages)
+
+        for name, stage in successful:
+            spec = next(s for s in settings.plugins.stages if s.name == name)
+            plugin_registry.register(name, stage, spec, status="active")
+            pipeline.register_plugin_stage(stage)
+            logger.info("plugin_added_to_pipeline_legacy", name=name)
+
+        if errors:
+            logger.warning(
+                "plugins_failed_to_load",
+                count=len(errors),
+                names=[e.plugin_name for e in errors],
+            )
+
+    app.state.plugin_registry = plugin_registry
+    app.state.plugin_loader = plugin_loader  # None when plugins.enabled=False
+
     await pipeline.start()
     app.state.pipeline = pipeline
 
@@ -125,7 +190,7 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown: stop MQTT first (no new events), then retention, then pipeline,
-    # then webhook manager, then DB.
+    # then webhook manager, then shared HTTP client, then DB.
     subscriber = getattr(app.state, "mqtt_subscriber", None)
     if subscriber is not None:
         logger.info("stopping_mqtt_subscriber")
@@ -139,6 +204,8 @@ async def lifespan(app: FastAPI):
 
     logger.info("stopping_webhook_manager")
     await webhook_manager.stop()
+
+    await http_client.aclose()
 
     logger.info("closing_database_engine")
     await close_engine()

@@ -28,6 +28,7 @@ Services: middleware (`:8000`), mosquitto (`:1883`), timescaledb (`:5432`)
 - **Metrics:** prometheus-client
 - **Containerization:** Docker Compose
 - **Scripting:** PowerShell for Windows-side automation
+- **UI:** React 18, TypeScript, Vite, Tailwind CSS, React Router v6, Recharts, Lucide React
 
 ## Project Structure
 
@@ -40,24 +41,60 @@ rfid-middleware/
 ├── .env.example                # Environment variable template → copy to .env
 │
 ├── config/
-│   ├── default.yaml            # All middleware settings (mqtt, db, pipeline, api, logging)
+│   ├── default.yaml            # All middleware settings (mqtt, db, pipeline, plugins, api, logging)
 │   ├── readers/                # Per-reader YAML configs (future)
 │   └── mosquitto/
 │       └── mosquitto.conf
+│
+├── plugins/                    # Default directory for file-based pipeline plugins
+│   ├── __init__.py             # Empty package marker (optional)
+│   ├── README.md               # Comprehensive plugin developer guide (structure, context, lifecycle, testing, best practices)
+│   └── examples/
+│       ├── __init__.py         # Empty package marker
+│       ├── rssi_logger.py      # Simplest plugin: logs EPC + RSSI, pass-through (demonstrates basic structure, config, logging)
+│       ├── epc_transformer.py  # Event mutation: strip/add prefix, case conversion (demonstrates config validation, get_stats())
+│       ├── http_forwarder.py   # HTTP forwarding with batching, zone filter, background flush (demonstrates context.http_client, start/stop)
+│       ├── threshold_alert.py  # Alert rules with cooldown tracking, webhook integration (demonstrates stateful processing, enrichment access)
+│       └── database_writer.py  # Custom DB table + buffered upserts (demonstrates context.session_factory, background tasks)
 │
 ├── scripts/                    # PowerShell automation
 │   ├── setup.ps1
 │   ├── start.ps1
 │   ├── stop.ps1
 │   ├── simulate.ps1            # Run the tag read simulator (dev tool)
-│   └── test.ps1                # Run tests (-Integration, -All, -Coverage flags)
+│   ├── test.ps1                # Run tests (-Integration, -All, -Coverage flags)
+│   └── build-ui.ps1            # Build the UI (npm install + vite build)
+│
+├── ui/                          # React SPA dashboard (served at /ui/)
+│   ├── package.json            # React 18, Vite, Tailwind, Recharts, Lucide
+│   ├── vite.config.ts          # Base path /ui/, proxy /api to :8000 in dev
+│   ├── tsconfig.json
+│   ├── tailwind.config.js      # Industrial palette: brand blue, status green/yellow/red
+│   ├── postcss.config.js
+│   ├── index.html              # SPA entry point
+│   ├── public/
+│   │   └── favicon.ico
+│   ├── src/
+│   │   ├── main.tsx            # ReactDOM.createRoot, BrowserRouter basename="/ui"
+│   │   ├── App.tsx             # Routes configuration
+│   │   ├── api/
+│   │   │   └── client.ts       # Typed API client (fetch-based, all backend endpoints)
+│   │   ├── hooks/
+│   │   │   └── useWebSocket.ts # WebSocket hook: /api/v1/ws/events with auto-reconnect
+│   │   ├── components/
+│   │   │   └── Layout.tsx      # Shell: sidebar nav + top bar (status, MQTT, tags, version)
+│   │   ├── pages/
+│   │   │   └── Dashboard.tsx   # Placeholder page
+│   │   └── styles/
+│   │       └── globals.css     # Tailwind directives
+│   └── dist/                   # Build output (committed to repo, served by FastAPI)
 │
 ├── src/rfid_middleware/
 │   ├── __init__.py             # Package root, __version__
 │   ├── main.py                 # Async entrypoint, FastAPI lifespan, uvicorn runner
 │   │
 │   ├── config/
-│   │   └── settings.py         # Pydantic settings: AppSettings.from_yaml(), AppSettings.redact()
+│   │   └── settings.py         # Pydantic settings: AppSettings.from_yaml(), AppSettings.redact(); PluginSettings; PluginErrorToleranceSettings
 │   │
 │   ├── readers/
 │   │   └── client.py           # ReaderClient — async httpx for R700 REST API; ReaderClientError
@@ -67,8 +104,17 @@ rfid-middleware/
 │   │   └── mqtt_subscriber.py  # MqttSubscriber — reconnecting aiomqtt loop → PipelineEngine
 │   │
 │   ├── pipeline/
-│   │   ├── base.py             # TagReadEvent (+ zone field) + EnrichmentData + PipelineStage ABC (name, enabled)
-│   │   ├── engine.py           # PipelineEngine — chains stages, from_config factory, start/stop, get_stage(), get_stage_by_name(), get_stages_info()
+│   │   ├── __init__.py         # Public API: PipelineStage, PluginStage, PluginContext, TagReadEvent (PluginContext via lazy __getattr__)
+│   │   ├── base.py             # TagReadEvent + EnrichmentData + PipelineStage ABC (name, enabled, stage_type, start/stop no-ops)
+│   │   ├── engine.py           # PipelineEngine — chains stages, build_pipeline() unified factory, PluginErrorPolicy, PluginProcessingStats, start/stop (reverse order), get_stage(), get_stage_by_name(), get_stages_info(), get_plugin_stats(), replace_plugin_stage(), enable_stage(), disable_stage()
+│   │   ├── context.py          # PluginContext — service bundle passed to plugins (repos, http_client, settings, subscription_manager, caches)
+│   │   ├── plugin_base.py      # PluginStage ABC — base class for user-defined pipeline plugins (PluginContext imported TYPE_CHECKING only)
+│   │   ├── plugins/
+│   │   │   ├── __init__.py     # Lazy exports via __getattr__: PluginLoadError, PluginLoader, PluginRegistry, PluginInfo, PluginSpec
+│   │   │   ├── exceptions.py   # PluginLoadError — structured error with plugin_name, reason, original_error
+│   │   │   ├── spec.py         # PluginSpec (Pydantic model only, zero rfid_middleware imports — safe to import from settings.py)
+│   │   │   ├── loader.py       # PluginLoader — discover, load, validate, instantiate (imports PluginSpec from spec.py)
+│   │   │   └── registry.py     # PluginInfo dataclass + PluginRegistry — tracks loaded plugins, status, event_count
 │   │   └── stages/
 │   │       ├── __init__.py
 │   │       ├── dedup.py        # DeduplicationStage: DedupConfig, DedupStats, prune loop
@@ -95,7 +141,8 @@ rfid-middleware/
 │   │       └── zone_events.py  # ZoneEventRepository — bulk_insert, zone/EPC queries, analytics (percentile_cont, time_bucket)
 │   │
 │   ├── api/
-│   │   ├── app.py              # FastAPI app factory
+│   │   ├── app.py              # FastAPI app factory (mounts UI via mount_ui after API routes)
+│   │   ├── ui.py               # UI static file serving: mount_ui() serves ui/dist/ at /ui/, catch-all for SPA routing
 │   │   ├── dependencies.py     # FastAPI Depends: session factory, repos, pagination/time-range/sort params, app.state accessors
 │   │   ├── schemas.py          # Shared response schemas: PaginatedResponse, TagReadResponse, ZoneEventResponse, ZoneAnalyticsResponse, etc.
 │   │   ├── subscriptions.py    # SubscriptionManager — fan-out for SSE and WebSocket real-time clients
@@ -111,6 +158,7 @@ rfid-middleware/
 │   │       ├── tags.py         # GET /api/v1/tags, /tags/search, /tags/{epc}, /{epc}/reads, /{epc}/events
 │   │       ├── system.py       # GET /api/v1/system/status|metrics|pipeline|config; POST pipeline enable/disable, retention/run
 │   │       ├── readers.py      # GET|POST /api/v1/readers — proxy to R700 REST API (list, start/stop, config, mqtt)
+│   │       ├── plugins.py      # GET/POST /api/v1/plugins — list, detail, stats, enable/disable, reload, validate
 │   │       ├── websocket.py    # WS /api/v1/ws/events — real-time event stream (tag reads + zone events)
 │   │       └── webhooks.py     # CRUD + test + stats for /api/v1/webhooks
 │   │
@@ -152,6 +200,19 @@ rfid-middleware/
     ├── test_retention.py               # 17 unit tests for RetentionManager (retention cycle, disabled mode, startup flag, background loop)
     ├── test_tag_reads_repo.py          # 30 integration tests for TagReadRepository (require DB)
     ├── test_integration_db_writer.py   # 9 integration tests: full pipeline → tag_read_records (require DB)
+    ├── test_subscriptions.py           # 28 unit tests for SubscriptionManager (SSE + WS fan-out, zone filtering, webhook wiring)
+    ├── test_api_tag_reads.py           # 10 integration tests for GET /api/v1/reads endpoints (require DB)
+    ├── test_api_zones.py               # Zone list/detail unit tests + events/analytics integration tests (require DB)
+    ├── test_api_tags.py                # Tag list/filter unit tests + get/{epc}/reads/events integration tests (require DB)
+    ├── test_api_system.py              # 14 unit tests for /api/v1/system/* (status/pipeline/config/metrics/retention, all mocked)
+    ├── test_api_readers.py             # 10 unit tests for /api/v1/readers (mocked ReaderClient, start/stop/config)
+    ├── test_api_websocket.py           # 12 tests for WS /api/v1/ws/events (connect/disconnect via TestClient; event routing via direct queue inspection)
+    ├── test_api_webhooks.py            # 19 tests for /api/v1/webhooks (CRUD, HMAC signing, delivery, zone/EPC filtering)
+    ├── test_api_plugins.py             # 41 unit tests for /api/v1/plugins (list, detail, stats, enable/disable, reload, validate, available, multi-plugin, state verify)
+    ├── test_plugin_loader.py           # 37 unit tests for PluginLoader (file/module loading, validation errors, load_all batch, scan_directory, PluginSpec validation)
+    ├── test_plugin_registry.py         # 17 unit tests for PluginRegistry (register, list, get, unregister, duplicate handling, event counting, status)
+    ├── test_plugin_engine_integration.py # 22 unit tests for plugin-engine integration (pipeline processing, filtering, mutation, ordering, error auto-disable, runtime enable/disable, hot-reload)
+    ├── test_example_plugins.py         # 30 unit tests for example plugins (rssi_logger, epc_transformer, http_forwarder, threshold_alert, database_writer)
     └── benchmarks/
         ├── __init__.py
         ├── bench_dedup.py              # Throughput + memory benchmarks for DeduplicationStage
@@ -178,6 +239,19 @@ rfid-middleware/
 
 Dev: `pytest==8.3.4`, `pytest-asyncio==0.25.3`, `pytest-cov==6.0.0`
 
+### UI Dependencies (`ui/package.json`)
+
+| Package | Version | Purpose |
+|---|---|---|
+| react | ^18.2.0 | UI framework |
+| react-dom | ^18.2.0 | React DOM renderer |
+| react-router-dom | ^6.20.0 | Client-side routing |
+| recharts | ^2.10.0 | Data visualization (charts) |
+| lucide-react | ^0.263.1 | Icon library |
+| date-fns | ^3.0.0 | Date formatting |
+
+Dev: `vite@^5.0.0`, `@vitejs/plugin-react@^4.2.0`, `typescript@^5.3.0`, `tailwindcss@^3.4.0`, `postcss@^8.4.0`, `autoprefixer@^10.4.0`, `@types/react@^18.2.0`, `@types/react-dom@^18.2.0`
+
 ## Architecture
 
 ```
@@ -188,20 +262,24 @@ Dev: `pytest==8.3.4`, `pytest-asyncio==0.25.3`, `pytest-cov==6.0.0`
                                                                 |
                                                          [TimescaleDB :5432]
                                                                 |
-                                                         [FastAPI :8000] --> consumers / UI
+                                                         [FastAPI :8000] --> REST API --> consumers
+                                                                |
+                                                         [React SPA /ui/] --> dashboard (served from ui/dist/)
+                                                                |
+                                                         [WebSocket /ws/events] --> real-time UI updates
 ```
 
 ## Key Patterns
 
 - **Config:** All settings in `config/default.yaml`, loaded via `AppSettings.from_yaml()` with env var overrides
-- **Pipeline:** Chain-of-responsibility — implement `PipelineStage` ABC, register in YAML config. `PipelineEngine.from_config(settings.pipeline)` builds the chain from config at startup. `PipelineStage.process(events: list[TagReadEvent]) -> list[TagReadEvent]` is the batch interface (not per-event); stages filter by returning a shorter list.
-- **Pipeline stage registry (`pipeline/engine.py`):** `STAGE_BUILDERS` dict maps type string → `factory(config_dict) → PipelineStage`. Add new stage types by adding an entry. `PipelineStageConfig` has a `type` field (falls back to `name` if omitted) used to look up the builder. Unknown types are warned and skipped. **Stages with runtime dependencies** (e.g., a repository) cannot use a module-level builder — register a closure into `STAGE_BUILDERS` in `main.py` before calling `from_config()` so the dependency is captured via closure and YAML ordering is still respected. **`PipelineEngine.get_stage(stage_type: type[T]) -> T | None`** — generic method to retrieve a running stage instance by its class; used by API route handlers to access `AggregationStage` and `EnrichmentStage` in-memory state. Returns `None` if that stage type is not in the pipeline; route handlers raise HTTP 503 in that case. **`get_stage_by_name(name: str) -> PipelineStage | None`** — looks up a stage by its configured YAML `name`; used by the enable/disable endpoints. **`get_stages_info() -> list[dict]`** — returns introspection metadata for all stages: `name`, `type`, `enabled`, `config` (Pydantic model dumped to dict via `config` or `_config` attr), `stats` (from `get_stats()` if available).
-- **Pipeline lifecycle:** `PipelineEngine.start()` / `stop()` call `start()`/`stop()` on any stage that implements those methods. Stages use them for background tasks (e.g., prune loops). The engine's `start()` is called in the app lifespan before `MqttSubscriber.start()`; `stop()` is called after `MqttSubscriber.stop()` and before `close_engine()`.
+- **Pipeline:** Chain-of-responsibility — implement `PipelineStage` ABC, declare in YAML config. `PipelineEngine()` + `await engine.build_pipeline(stage_configs, built_in_factories, plugin_loader=..., plugin_registry=..., error_policy=...)` constructs the stage list at startup; built-in and `type: plugin` entries are interleaved in declaration order. `PipelineStage.process(events: list[TagReadEvent]) -> list[TagReadEvent]` is the batch interface (not per-event); stages filter by returning a shorter list. `from_config()` (classmethod, built-in only) is kept for backward-compatibility in tests.
+- **Pipeline stage registry (`pipeline/engine.py`):** `STAGE_BUILDERS` dict maps type string → `factory(config_dict) → PipelineStage`. Add built-in stage types by adding an entry. `PipelineStageConfig` has a `type` field (falls back to `name` if omitted); three optional plugin-specific fields: `file`, `module`, `class_name` (used when `type == "plugin"`). **`type: "plugin"` in `pipeline.stages`** — `build_pipeline()` constructs a `PluginSpec` from the extra fields and delegates to `PluginLoader.load(spec)`, so plugins are interleaved at their declared position. **Stages with runtime dependencies** (e.g., a repository) cannot use a module-level builder — register a closure into `STAGE_BUILDERS` in `main.py` before calling `build_pipeline()` so the dependency is captured via closure and YAML ordering is still respected. **`PipelineEngine.get_stage(stage_type: type[T]) -> T | None`** — generic method to retrieve a running stage instance by its class; used by API route handlers to access `AggregationStage` and `EnrichmentStage` in-memory state. Returns `None` if that stage type is not in the pipeline; route handlers raise HTTP 503 in that case. **`get_stage_by_name(name: str) -> PipelineStage | None`** — looks up a stage by its configured YAML `name`; used by the enable/disable endpoints. **`enable_stage(name) -> bool`** / **`disable_stage(name) -> bool`** — toggle `stage.enabled` at runtime; `enable_stage` also resets the consecutive-error counter. **`register_plugin_stage(stage)` ** — appends a stage and marks its name in `_plugin_names` (used by the legacy `plugins.stages` append path). **`get_stages_info() -> list[dict]`** — returns introspection metadata for all stages: `name`, `type`, `enabled`, `is_plugin`, `config` (Pydantic model or raw dict), `stats` (from `get_stats()` if available), `consecutive_errors` (plugin error count).
+- **Pipeline lifecycle:** `PipelineEngine.start()` / `stop()` call `start()`/`stop()` on every stage. Both methods are default no-ops on the `PipelineStage` ABC. Stages that need background tasks override them (e.g., prune loops in `DeduplicationStage`, flush loop in `DatabaseWriterStage`). **`start()` error handling:** plugin stage failures are non-fatal — the stage is auto-disabled, logged at `error`, and startup continues; built-in stage failures propagate. **`stop()` iterates in reverse order** (db_writer drains first, dedup last) and catches all exceptions — a broken stage never prevents others from shutting down. The engine's `start()` is called in the app lifespan before `MqttSubscriber.start()`; `stop()` is called after `MqttSubscriber.stop()` and before `close_engine()`.
 - **Database:** Async SQLAlchemy with `async_sessionmaker`, TimescaleDB hypertables for tag reads
 - **Logging:** structlog with `stdlib.LoggerFactory()` — use `structlog.get_logger(__name__)`
 - **API:** FastAPI app factory in `api/app.py` — accepts optional `lifespan` parameter passed straight to `FastAPI(lifespan=...)`. Routes in `api/routes/`.
-- **App lifespan (`main.py`):** Single `@asynccontextmanager async def lifespan(app)` owns all startup/shutdown. Startup order: logging → database engine → create `SubscriptionManager` (store on `app.state`) → create `WebhookManager`, `await webhook_manager.start()` (store on `app.state`) → `subscription_manager.set_webhook_manager(webhook_manager)` → create `ItemMasterRepository` + `TagReadRepository` + `ZoneEventRepository` → `RetentionManager.start()` → register `_build_enrichment`, `_build_aggregation`, `_build_db_writer` closures (aggregation closure captures `zone_event_repo`, `subscription_manager`, `webhook_manager`; db_writer closure captures `tag_read_repo`, `subscription_manager`) → `PipelineEngine.from_config()` → `pipeline.start()` → `MqttSubscriber` → store `app.state.settings`, `app.state.retention_manager`, `app.state.start_time`. Shutdown order: subscriber → `RetentionManager.stop()` → `pipeline.stop()` (db_writer drains its buffer here) → `webhook_manager.stop()` → database engine. **The db_writer buffer drain happens inside `pipeline.stop()` so the DB engine must still be open — never dispose the DB engine before calling `pipeline.stop()`**. Subscriber failure and retention manager failure during startup are non-fatal (logged, app still starts); database failure is fatal (propagates). Pass it in via `create_app(lifespan=lifespan)`.
-- **app.state:** `app.state.pipeline` — the `PipelineEngine` instance. `app.state.mqtt_subscriber` — the `MqttSubscriber` instance (or `None` if startup failed). `app.state.subscription_manager` — the `SubscriptionManager` instance (always set, no failure path). `app.state.webhook_manager` — the `WebhookManager` instance (always set, started before the pipeline). `app.state.settings` — the loaded `AppSettings` instance (used by system and readers routes). `app.state.retention_manager` — the `RetentionManager` instance (used by `POST /api/v1/system/retention/run`). `app.state.start_time` — `time.time()` recorded at end of startup (used for uptime calculation in `/status`). Note: `app.state.tag_state_store` is **not** used — the aggregation stage is accessed via `engine.get_stage(AggregationStage)` from route handlers. All endpoints read state via `getattr(request.app.state, key, None)` to avoid `AttributeError` during startup.
+- **App lifespan (`main.py`):** Single `@asynccontextmanager async def lifespan(app)` owns all startup/shutdown. Startup order: logging → database engine → create `SubscriptionManager` → create `WebhookManager`, start it, wire to subscription_manager → create repos → `RetentionManager.start()` → register `_build_enrichment`, `_build_aggregation`, `_build_db_writer` closures into `STAGE_BUILDERS` → create `PluginRegistry` + `httpx.AsyncClient` → if `plugins.enabled`, create `PluginContext` + `PluginLoader` → build `PluginErrorPolicy` from `settings.plugins.error_tolerance` → `PipelineEngine()` → `await pipeline.build_pipeline(stage_configs=settings.pipeline.stages, built_in_factories=STAGE_BUILDERS, plugin_loader=..., plugin_registry=..., error_policy=...)` — handles both built-in stages and `type: plugin` entries in the unified YAML order → if `plugins.stages` is non-empty (legacy append mode): `plugin_loader.load_all()`, `pipeline.register_plugin_stage()` per successful plugin → `pipeline.start()` → `MqttSubscriber` → store `app.state.settings`, `app.state.retention_manager`, `app.state.start_time`. Shutdown order: subscriber → `RetentionManager.stop()` → `pipeline.stop()` (reverse stage order, db_writer drains its buffer here) → `webhook_manager.stop()` → `http_client.aclose()` → database engine. **The db_writer buffer drain happens inside `pipeline.stop()` so the DB engine must still be open — never dispose the DB engine before calling `pipeline.stop()`**. Subscriber failure and retention manager failure during startup are non-fatal (logged, app still starts); database failure is fatal (propagates).
+- **app.state:** `app.state.pipeline` — the `PipelineEngine` instance. `app.state.mqtt_subscriber` — the `MqttSubscriber` instance (or `None` if startup failed). `app.state.subscription_manager` — the `SubscriptionManager` instance (always set, no failure path). `app.state.webhook_manager` — the `WebhookManager` instance (always set, started before the pipeline). `app.state.settings` — the loaded `AppSettings` instance (used by system and readers routes). `app.state.retention_manager` — the `RetentionManager` instance (used by `POST /api/v1/system/retention/run`). `app.state.start_time` — `time.time()` recorded at end of startup (used for uptime calculation in `/status`). `app.state.plugin_registry` — the `PluginRegistry` instance (always set, even when no plugins are configured). `app.state.plugin_loader` — the `PluginLoader` instance (or `None` when `plugins.enabled=False`); used by the `/api/v1/plugins/{name}/reload`, `/available`, and `/validate` endpoints. Note: `app.state.tag_state_store` is **not** used — the aggregation stage is accessed via `engine.get_stage(AggregationStage)` from route handlers. All endpoints read state via `getattr(request.app.state, key, None)` to avoid `AttributeError` during startup.
 - **Health endpoints:**
   - `GET /health` → `{"status": "healthy", "mqtt_connected": bool, "version": str}` — always HTTP 200.
   - `GET /ready` → `{"status": "ready"|"not_ready", "checks": {"database": "ok"|"unavailable", "mqtt": "ok"|"unavailable"}}` — HTTP 200 when both up, HTTP 503 otherwise. DB check executes `SELECT 1`; MQTT check reads `subscriber.is_connected`.
@@ -456,7 +534,43 @@ Dev: `pytest==8.3.4`, `pytest-asyncio==0.25.3`, `pytest-cov==6.0.0`
 - **TagReadRepository integration tests (`tests/test_tag_reads_repo.py`):** 30 tests marked `@pytest.mark.integration`. Module-level skip: `socket.create_connection(("localhost", 5432), timeout=2)`. Per-test cleanup: `TRUNCATE TABLE tag_read_records` via `autouse=True` async fixture. Helper `_make(epc, reader_name, timestamp, zone)` builds a `TagReadCreate` with timezone-aware timestamps. `delete_older_than` test: insert records 5 days old (in old 1-hour chunks) and 5 minutes old (recent chunk), cut off 2 days ago — only old records are dropped because TimescaleDB `drop_chunks` operates on whole chunks; assert `count() == 10` (recent records remain).
 - **DatabaseWriterStage integration tests (`tests/test_integration_db_writer.py`):** 9 tests marked `@pytest.mark.integration`. Drives the pipeline directly — no MQTT. Module-level skip: DB socket check. Per-test cleanup: `TRUNCATE TABLE tag_read_records`. Helper `_make_stage(repo)` creates a stage with `flush_interval_seconds=0.5`, `batch_size=20`. Pattern: `engine = PipelineEngine(stages=[stage])` → `start()` → `process(events)` → `asyncio.sleep(2.0)` → `engine.stop()` → assert `repo.count()`. Enrichment test: set `event.enrichment = EnrichmentData(sku=...)` before processing, then query the DB record and assert `sku`, `product_name`, `category`, `enrichment_data` fields. High-volume stress: 500 events, assert `count() == 500` and `stage._stats.dropped == 0` after stop. Back-pressure test: uses `MagicMock(side_effect=[True, False, False])` pattern (same as unit test) to avoid blocking.
 
-- **`PipelineStage` base class (`pipeline/base.py`):** Has two runtime-mutable class attributes: `name: str = ""` — set by `PipelineEngine.from_config()` to the YAML `name` field; and `enabled: bool = True` — when set to `False` at runtime, the engine's `process()` skips the stage (passes events through unchanged without calling the stage's `process()` method). Background tasks inside the stage (prune loops, flush loops) are **not** stopped when disabled — the stage can be re-enabled instantly without a restart.
+- **`PipelineStage` base class (`pipeline/base.py`):** Has three class attributes: `name: str = ""` — set by the engine (`build_pipeline()` or `from_config()`) to the YAML `name` field; `enabled: bool = True` — when `False` the engine skips the stage (events pass through unchanged, background tasks keep running for instant re-enable); `stage_type: str = "custom"` — type identifier used by introspection and the plugin registry (built-in stages override, e.g. `stage_type = "dedup"`). Default no-op `async def start(self) -> None` and `async def stop(self) -> None` are now on the ABC itself — all stages (including plugins that don't need setup) satisfy the lifecycle interface without overriding.
+
+- **Plugin system (`pipeline/context.py` + `pipeline/plugin_base.py`):** Allows third-party code to add custom processing stages without modifying the core middleware.
+  - **`PluginContext` (`pipeline/context.py`):** `@dataclass` service bundle passed to every plugin at construction. Fields: `session_factory`, `tag_read_repo: TagReadRepository`, `item_master_repo: ItemMasterRepository`, `zone_event_repo: ZoneEventRepository`, `http_client: httpx.AsyncClient` (shared, do not close), `app_settings: AppSettings`, `logger` (structlog bound logger), `subscription_manager: SubscriptionManager` (imported under `TYPE_CHECKING` to preserve pipeline→api boundary), `enrichment_cache: dict[str, EnrichmentData] | None` (live snapshot; `None` if enrichment stage absent), `zone_map: ZoneMap | None` (`None` if aggregation stage absent). Convenience methods: `get_enrichment(epc) -> EnrichmentData | None` (safe cache lookup, returns `None` if cache absent or EPC unknown); `resolve_zone(reader_name, antenna_port) -> str | None` (delegates to `zone_map.find_zone_for_reader()`, returns `None` if zone_map absent). `PluginContext` is constructed once in `main.py` and shared read-only across all plugin instances — plugins must not mutate shared state.
+  - **`PluginStage` (`pipeline/plugin_base.py`):** `class PluginStage(PipelineStage, ABC)` — the base class plugin authors extend. Constructor signature `(config: dict[str, Any], context: PluginContext)` is the enforced contract. Stores config as `self._config` and context as `self._context`; binds `context.logger.bind(plugin=self.name)` as `self._logger` (note: `self.name` is `""` at construction time — the engine sets it after building; rebind in `start()` if needed). `stage_type: str = "custom"` (override per plugin). Read-only properties: `config` and `context`. **Declaring a plugin:** add a `type: plugin` entry with `file`/`module` + `class_name` directly in `pipeline.stages` (preferred — interleaves at the declared position). Alternatively register in `STAGE_BUILDERS` in `main.py` and declare the type key in `pipeline.stages`, or add to the legacy `plugins.stages` list (append-mode).
+  - **Public exports (`pipeline/__init__.py`):** `from rfid_middleware.pipeline import PipelineStage, PluginStage, PluginContext, TagReadEvent` — single import for plugin authors. `PluginContext` is provided via module-level `__getattr__` (lazy) rather than an eager top-level import; `PluginStage` likewise imports `PluginContext` under `TYPE_CHECKING` only. Both changes prevent a circular import that arises when `config/settings.py` imports `PluginSpec` from the `pipeline.plugins` subpackage — see the Known Gotchas entry.
+
+- **Plugin loader (`pipeline/plugins/`):** Machinery that discovers, loads, validates, and instantiates file-based or package-based plugins without requiring changes to the core codebase. Five files:
+  - **`exceptions.py` — `PluginLoadError`:** Raised on any load/validation failure. Structured attrs: `plugin_name: str`, `reason: str`, `original_error: Exception | None`. Always carries a human-readable `reason` describing exactly which check failed.
+  - **`spec.py` — `PluginSpec` (Pydantic model):** Describes a plugin stage as declared in YAML. Intentionally has **zero** `rfid_middleware` imports so `config/settings.py` can import it without creating a circular dependency. Fields: `name` (instance name), `type` (must be `"plugin"`), `module: str | None` (dotted import path), `file: str | None` (path relative to plugin directory), `class_name`, `enabled: bool = True`, `config: dict[str, Any]`. A `model_validator(mode="after")` enforces that **exactly one** of `module` or `file` is set — both or neither raises `ValueError`.
+  - **`loader.py` — `PluginLoader`:** Constructor takes `plugin_directory: Path`, `context: PluginContext`, optional `logger`. Imports `PluginSpec` from `spec.py`. Three public methods:
+    - `load(spec: PluginSpec) -> PluginStage` — full loading pipeline: (1) resolve module from file (`importlib.util.spec_from_file_location` with `rfid_plugin_{stem}` module name to avoid namespace collisions) or from package (`importlib.import_module`); (2) `getattr(module, class_name)` — raises `PluginLoadError` if absent; (3) validate: `inspect.isclass`, `issubclass(PluginStage)`, not `PluginStage` itself, `process` not in `__abstractmethods__`, constructor has `config` and `context` as first two positional params after `self`; (4) `cls(config=spec.config, context=self._context)` wrapped in `try/except`; (5) set `instance.name = spec.name` if the instance has no name yet. Logs `plugin_loaded` at info level.
+    - `load_all(specs) -> tuple[list[tuple[str, PluginStage]], list[PluginLoadError]]` — batch load. Disabled specs are debug-logged and skipped. Failed enabled specs are error-logged and collected but do **not** abort loading of subsequent plugins. Returns `(successful_pairs, errors)`.
+    - `scan_directory() -> list[Path]` — scans `plugin_directory` for `.py` files; excludes non-files, files with `_` prefix (catches `__init__.py` and private helpers). Returns `[]` (with debug log) if directory doesn't exist. Logs `plugin_directory_scanned` at info level.
+  - **Validation checks in order:** (1) `inspect.isclass` — not a function/variable; (2) `issubclass(cls, PluginStage)` — correct base class; (3) `cls is not PluginStage` — not the abstract base itself; (4) `"process" not in cls.__abstractmethods__` — concrete `process` implemented; (5) signature check via `inspect.signature(cls.__init__)` — first two positional params (excluding `self`) must be named `config` and `context`; additional keyword params are allowed. Each check raises `PluginLoadError` with a distinct reason message.
+  - **`registry.py` — `PluginInfo` + `PluginRegistry`:** Central tracker for all loaded plugins. `PluginInfo` is a `@dataclass` with: `name`, `stage: PluginStage`, `spec: PluginSpec`, `loaded_at: datetime` (UTC), `status: Literal["active", "disabled", "error"]`, `error: str | None`, `event_count: int`. `PluginRegistry` methods: `register(name, stage, spec, *, status="active", error=None)`, `unregister(name)`, `get(name) -> PluginInfo | None`, `list_plugins() -> list[PluginInfo]`, `is_loaded(name) -> bool`, `increment_event_count(name, count=1)` (silently no-ops if name absent). Stored on `app.state.plugin_registry` after startup. Both classes use `TYPE_CHECKING`-only imports for `PluginStage` and `PluginSpec` to avoid re-introducing the circular import.
+  - **`__init__.py`:** All five names exported via `__getattr__` (lazy) — no eager submodule imports at package init time, which is the key fix for the circular import.
+  - **Import pattern:** `from rfid_middleware.pipeline.plugins import PluginLoadError, PluginLoader, PluginRegistry, PluginInfo, PluginSpec`.
+
+- **`PluginSettings` + `PluginErrorToleranceSettings` (`config/settings.py`):** `PluginSettings` is the Pydantic model for the `plugins:` YAML section. Fields: `directory: str = "plugins"`, `enabled: bool = True` (master switch), `error_tolerance: PluginErrorToleranceSettings` (default `max_consecutive_errors=10`, `disable_on_error=True`, `log_events_on_error=True`), `stages: list[PluginSpec] = []` (legacy append-mode; prefer `type: plugin` in `pipeline.stages`). `PluginErrorToleranceSettings` is forwarded to `PluginErrorPolicy` in `main.py`. `PipelineStageConfig` gained three optional plugin-specific fields: `file: str | None`, `module: str | None`, `class_name: str | None` — populated when `type: plugin` is declared inline in `pipeline.stages`.
+
+- **`PluginErrorPolicy` (`pipeline/engine.py`):** Dataclass consumed by `PipelineEngine.build_pipeline()`. Fields mirror `PluginErrorToleranceSettings`. Controls `process()` error handling: per-plugin consecutive error counter incremented on each exception; when `disable_on_error=True` and counter reaches `max_consecutive_errors`, `stage.enabled = False` and `plugin_registry` entry `status` → `"error"`. Counter resets to zero on the first successful `process()` call and on `enable_stage()`. Also controls `process()` metrics: each exception increments `pipeline_plugin_errors_total[stage=name]`.
+
+- **`PluginProcessingStats` (`pipeline/engine.py`):** Dataclass tracking per-plugin processing statistics, updated exclusively by the engine's `process()` method — plugins never touch these directly. Fields: `events_processed`, `events_passed`, `events_filtered` (all `int`, default 0), `errors` (`int`, default 0), `total_process_time_seconds` (`float`, default 0.0), `process_calls` (`int`, default 0), `last_error: str | None`, `last_error_at: datetime | None`. Created when a plugin stage is registered (via `build_pipeline()` or `register_plugin_stage()`). Stored in `engine._plugin_stats: dict[str, PluginProcessingStats]`. On successful `process()`: increments `events_processed` by input count, `events_passed` by output count, `events_filtered` by the difference, accumulates `total_process_time_seconds` and `process_calls`. On error: increments `errors`, records `last_error` (formatted as `"ExcType: message"`) and `last_error_at` (UTC); `events_processed` and `events_passed` both increment by the input count (pass-through on error). **`get_plugin_stats(name) -> PluginProcessingStats | None`** — public accessor used by the `/api/v1/plugins/{name}/stats` endpoint; returns `None` if the plugin has no stats entry. **`replace_plugin_stage(name, new_stage) -> bool`** — replaces a plugin stage in-place by name, preserving its position in the pipeline; the caller is responsible for stopping the old stage and starting the new one. Used by the hot-reload endpoint.
+
+- **Plugin loading in `main.py` lifespan:** `http_client` and `plugin_registry` are always created. If `plugins.enabled`, `PluginContext` + `PluginLoader` are constructed (even when `plugins.stages` is empty, because `type: plugin` entries in `pipeline.stages` also need the loader). `PluginErrorPolicy` is built from `settings.plugins.error_tolerance`. Then `await pipeline.build_pipeline(stage_configs=settings.pipeline.stages, ..., plugin_loader=loader, ...)` processes the unified list in declaration order. After that, if `plugins.stages` is non-empty (legacy mode), `plugin_loader.load_all()` is called and each successful stage is added via `pipeline.register_plugin_stage()`. `app.state.plugin_registry` is always set. `app.state.plugin_loader` is set to the `PluginLoader` instance (or `None` when `plugins.enabled=False`) — used by the `/api/v1/plugins/{name}/reload`, `/available`, and `/validate` endpoints.
+
+- **Example plugins (`plugins/examples/`):** Five working example plugins that serve as both templates and documentation for plugin developers. All extend `PluginStage`, follow the `(config: dict, context: PluginContext)` constructor contract, and pass the loader's validation checks. Each file includes a module docstring with the YAML config snippet needed to enable it.
+  - **`rssi_logger.py` — `RssiLoggerPlugin`:** Simplest possible plugin. Logs every event's EPC, RSSI, reader, antenna, and zone via `self._logger`. Reads `log_level` from config (default `"debug"`), uses `getattr(self._logger, level)` to dispatch. Pass-through: returns all events unchanged. `stage_type = "rssi_logger"`. Demonstrates: basic structure, config access, structured logging, `start()` logger rebind.
+  - **`epc_transformer.py` — `EpcTransformerPlugin`:** Transforms `event.epc` in-place. Four actions: `strip_prefix` (removes prefix if present), `add_prefix` (idempotent add), `uppercase`, `lowercase`. Config validated in `__init__`: unknown action raises `ValueError`; `strip_prefix`/`add_prefix` require non-empty `prefix`. Per-event error handling (catches, logs, continues). `get_stats()` returns `transformed`, `errors`, `action`, `prefix`. `stage_type = "epc_transformer"`. Demonstrates: event mutation, constructor config validation, per-event error handling, `get_stats()`.
+  - **`http_forwarder.py` — `HttpForwarderPlugin`:** Forwards events to an external HTTP endpoint using `self.context.http_client`. Config: `url` (required), `method` (`"POST"` | `"PUT"`), `timeout_seconds`, `include_enrichment`, `batch_size`, `filter_zones` (optional zone whitelist). Buffers events in `self._buffer`, sends when `batch_size` reached via fire-and-forget `asyncio.create_task`. Background `_flush_loop` (2-second interval) flushes partial batches so low-traffic events don't sit in the buffer. `start()` launches flush task; `stop()` cancels and flushes remaining. On HTTP error: logs warning, never blocks the pipeline. Always returns all events unchanged (forwarding is a side effect). `get_stats()` returns `sent`, `errors`, `buffered`, `url`. `stage_type = "http_forwarder"`. Demonstrates: `context.http_client`, batching, `start()`/`stop()` lifecycle, zone filtering, background tasks, fire-and-forget.
+  - **`threshold_alert.py` — `ThresholdAlertPlugin`:** Monitors events against configurable alert rules and fires notifications. Two rule types: `rssi_anomaly` (triggers when RSSI exceeds `min_rssi` or drops below `max_rssi`) and `unexpected_zone` (triggers when `event.zone` is not in `expected_zones`). Per-EPC cooldown tracking via `dict[str, float]` mapping `"{epc}:{rule_type}"` to `time.monotonic()` — suppresses duplicate alerts within `cooldown_seconds` (default 60). Alerts are structured-logged and optionally POSTed to `webhook_url` via fire-and-forget `asyncio.create_task`. Uses `self.context.get_enrichment(event.epc)` to include `product_name` in alert payloads. Always returns all events unchanged. `get_stats()` returns `alerts_fired`, `alerts_suppressed`, `active_cooldowns`, `rule_count`. `stage_type = "threshold_alert"`. Demonstrates: complex nested config, stateful processing, enrichment cache access, webhook integration, cooldown pattern.
+  - **`database_writer.py` — `DatabaseWriterPlugin`:** Writes per-EPC aggregated statistics to a custom database table. Uses `self.context.session_factory` for all DB access. `_ensure_table()` runs `CREATE TABLE IF NOT EXISTS` on `start()` (idempotent). `process()` accumulates `read_count`, `last_rssi`, `last_zone`, `last_seen`, and `product_name` (from enrichment cache) per EPC in an in-memory dict. Background `_flush_loop` (configurable `write_interval_seconds`, default 10) periodically writes via PostgreSQL `INSERT ... ON CONFLICT (epc) DO UPDATE SET` upsert using `text()` SQL. On DB error: puts data back into the accumulator for retry on next flush. `stop()` cancels flush task and performs a final flush. `get_stats()` returns `total_flushed`, `buffered_epcs`, `table_name`, `table_created`. `stage_type = "custom_db_writer"`. Demonstrates: raw `session_factory` usage, dynamic table creation, buffered writes, upsert pattern, enrichment access, background flush with error recovery.
+
+- **Plugin README (`plugins/README.md`):** Comprehensive plugin developer guide covering: Quick Start (5-step workflow), Plugin Structure (minimal template, `super().__init__()` details), The PluginContext (all services documented with code examples: database repos + session factory, HTTP client, app settings, subscription manager, enrichment cache, zone map), Configuration (YAML to dict flow, file vs package plugins), Lifecycle (construction, `start()`, `process()`, `stop()` with code samples), Error Handling (what happens on exception, auto-disable behavior, error tolerance config), Hot Reloading (curl examples for all management endpoints), Accessing Services (detailed examples for database, HTTP, enrichment, zone map, subscriptions), Testing Your Plugin (mock `PluginContext` helper, unit test pattern, engine integration pattern), Best Practices (10 rules including event loop, shared state, error handling, logging, `get_stats()`, config validation), Examples (table referencing all 5 example plugins).
+
+- **Per-stage Prometheus metrics (`observability/metrics.py`):** Two generic stage metrics: `pipeline_stage_process_seconds` (Histogram, label `stage`) — observed inside `engine.process()` after each successful stage call; `pipeline_plugin_errors_total` (Counter, label `stage`) — incremented on each plugin exception in `process()`. Five additional per-plugin metrics (all labeled `plugin_name`), updated by the engine's per-stage instrumentation (not by the plugins themselves): `plugin_events_processed_total` (Counter — input events), `plugin_events_passed_total` (Counter — output events), `plugin_events_filtered_total` (Counter — events dropped by the plugin), `plugin_errors_total` (Counter — exceptions), `plugin_process_duration_seconds` (Histogram — time inside `process()`).
 
 - **`AppSettings.redact()` (`config/settings.py`):** Returns `model_dump()` with sensitive values replaced. DSN password is stripped with `re.sub(r":[^:/@]+@", ":***@", url)`. A recursive `_deep_redact(dict)` helper then replaces any string value whose key matches `password|secret|key|token|credential` (case-insensitive regex `_SENSITIVE_KEYS`). Used by `GET /api/v1/system/config`.
 
@@ -519,9 +633,154 @@ Dev: `pytest==8.3.4`, `pytest-asyncio==0.25.3`, `pytest-cov==6.0.0`
   - `GET /{webhook_id}/stats` → `{"total_deliveries", "successful", "failed", "avg_response_ms", "last_delivery", "last_error"}`: returns zeroed dict when no deliveries have occurred yet. 404 if not found.
   - Static paths (`""`, `/{id}/test`, `/{id}/stats`) are declared before `/{id}` — FastAPI matches routes in declaration order.
 
+- **Plugins API (`api/routes/plugins.py`):** `APIRouter(prefix="/api/v1/plugins", tags=["plugins"])`. Runtime management of pipeline plugin stages — listing, inspection, enable/disable, hot-reload, and validation. All endpoints retrieve `PluginRegistry` and `PipelineEngine` via `Depends` injection from `api/dependencies.py`. `get_plugin_loader(request)` returns `None` (not 503) when plugins are disabled, so endpoints that require the loader raise 503 explicitly.
+  - **Response models** (`api/schemas.py`): `PluginResponse` (name, class_name, source, enabled, status, loaded_at, error, event_count, config) and `PluginStatsResponse` (name, events_processed, events_passed, events_filtered, errors, avg_process_time_ms, last_error, last_error_at).
+  - `GET /api/v1/plugins/available` — scans the plugin directory via `PluginLoader.scan_directory()`, compares against loaded plugins in the registry, returns `list[{"file": str, "loaded": bool}]`. 503 if loader absent.
+  - `POST /api/v1/plugins/validate` — request body mirrors `PluginSpec` fields. Performs module resolution and class validation (steps 1-3 of the loader) without instantiation. Returns `{"valid": bool, "errors": list[str], "class_name": str, "methods": list[str]}`. 503 if loader absent.
+  - `GET ""` → `list[PluginResponse]` — all loaded plugins from the registry.
+  - `GET /{name}` → `PluginResponse` — single plugin detail; 404 if not found.
+  - `GET /{name}/stats` → `PluginStatsResponse` — processing stats from `engine.get_plugin_stats(name)`. Returns zeroed stats when the plugin has not yet processed any events.
+  - `POST /{name}/enable` → `PluginResponse` — calls `engine.enable_stage(name)`, updates registry status to `"active"`. Returns 400 if plugin is in error state (must use `/reload` instead). 404 if not found.
+  - `POST /{name}/disable` → `PluginResponse` — calls `engine.disable_stage(name)`, updates registry status to `"disabled"`. 404 if not found.
+  - `POST /{name}/reload` → `PluginResponse` — **hot-reload**: (1) invalidates `sys.modules` cache for the plugin module; (2) calls `loader.load(spec)` to re-import from disk; (3) `await old_stage.stop()`; (4) `engine.replace_plugin_stage(name, new_stage)` swaps in-place; (5) `await new_stage.start()`; (6) updates registry (new stage ref, status `"active"`, fresh `loaded_at`, zeroed `event_count`); (7) resets `engine._consecutive_errors` and `engine._plugin_stats` for the plugin. **On load failure**: returns 500, old stage untouched. **On start failure**: rolls back by restoring the old stage and re-starting it, returns 500. Module name for file plugins: `rfid_plugin_{stem}` (same convention as `PluginLoader._load_from_file`). 503 if loader absent.
+  - **Route declaration order**: `/available` and `/validate` are declared before `/{name}` to prevent FastAPI from matching those literal strings as plugin names.
+  - **Dependency helpers** (`api/dependencies.py`): `get_plugin_registry(request) -> Any` (returns registry or raises 503) and `get_plugin_loader(request) -> Any` (returns loader or `None`).
+
+- **API endpoint test infrastructure (`tests/test_api_*.py`):** All API tests use `httpx.AsyncClient(transport=ASGITransport(app=app))` which does **not** trigger ASGI lifespan. Dependencies and state are wired manually before each test:
+  - **App state injection**: set `app.state.pipeline`, `app.state.subscription_manager`, `app.state.settings`, etc. directly on the app object before making requests — no lifespan startup needed.
+  - **Repository injection**: override FastAPI `Depends`-based repos via `app.dependency_overrides[get_tag_read_repo] = lambda: TagReadRepository(session_factory)`. Works for any repo dependency from `api/dependencies.py`.
+  - **DB integration tests**: use `scope="class"` engine + session factory; `autouse=True` fixture truncates relevant tables after each test. Skip guard: `socket.create_connection(("localhost", 5432), timeout=2)` at module or class level.
+  - **Unit tests with in-memory aggregation**: instantiate real `AggregationStage(config=AggregationConfig(zones=[...]))` with no `zone_event_repo` (pass-through, no DB); set `stage.name = "aggregation"`; build `PipelineEngine(stages=[stage])`; set on `app.state.pipeline`. Directly manipulate `stage.tag_state_store.update_or_create(...)` to seed tag state.
+  - **System route DB check**: `system.py`'s `get_system_status` calls the session factory directly (not via `Depends`), so tests must patch `rfid_middleware.api.routes.system._get_sf` (not a Depends override): `with patch("rfid_middleware.api.routes.system._get_sf", return_value=mock_sf):`.
+  - **Readers module cache**: `api/routes/readers.py` has a module-level `_clients: dict[str, ReaderClient]` that persists across tests. Use an `autouse` fixture to clear it: `rfid_middleware.api.routes.readers._clients.clear()` before and after each test.
+  - **WebSocket tests**: Use `starlette.testclient.TestClient` (synchronous) for connect/disconnect lifecycle tests — it properly handles the WS handshake. Use direct `SubscriptionManager` unit tests (no HTTP) for event routing logic to avoid cross-thread asyncio.Queue issues. The heartbeat test (20s timeout) is included but auto-skips via `pytest.skip()` if no heartbeat arrives.
+
+- **SubscriptionManager tests (`tests/test_subscriptions.py`):** 28 unit tests, no DB or HTTP. Create `SubscriptionManager(max_queue_size=100)` directly. Test SSE subscribe/unsubscribe/publish; WS subscribe/unsubscribe/event-type filter/zone filter; `publish_zone_event()` fan-out with tuple `(event_type, event_dict)` items; `set_webhook_manager()` wiring — after wiring, `publish()` schedules `webhook_manager.notify("tag_first_seen", event)` via `asyncio.get_running_loop().create_task()`. Use `await asyncio.sleep(0)` to let tasks run before asserting on mock calls. Test queue overflow (full queue silently drops events via `put_nowait`).
+
+- **API tag reads tests (`tests/test_api_tag_reads.py`):** All 10 marked `@pytest.mark.integration` (require DB). Override `get_tag_read_repo` dependency; set `app.state.subscription_manager = SubscriptionManager()` (needed by SSE `/stream` endpoint). Test filtered queries (`epc`, `zone`, `reader_name`, `min_rssi`), sort order (`sort_by`, `sort_order`), pagination (`skip`/`limit`/`has_more`), `include_count=false` short-circuit, latest-per-EPC (`GET /latest`), SSE stream `GET /stream` (subscribe then `get_nowait` from subscription manager queue). Cleanup: `TRUNCATE TABLE tag_read_records`.
+
+- **API webhooks tests (`tests/test_api_webhooks.py`):** 19 unit tests — no DB, no HTTP delivery (mock httpx client in `WebhookManager`). Instantiate `WebhookManager()`, call `await mgr.start()` and `await mgr.stop()` around tests that need the delivery loop. CRUD tests call manager methods directly. HMAC signing test: build `_build_payload_bytes()` and `_build_headers()` and verify `X-Webhook-Signature: sha256=<hmac.hexdigest()>`. Zone filter test: add webhook with `WebhookFilters(zones=["zone-a"])`, call `notify()` with zone-a and zone-b events, assert delivery queue has only 1 item. `deliver_direct()` tested by patching `manager._client.post` with an `AsyncMock`. Fresh UUID generated server-side on `POST /api/v1/webhooks` (ignores `id` in request body).
+
+- **API plugins tests (`tests/test_api_plugins.py`):** 41 unit tests — no DB, no actual plugins loaded. All dependencies injected via `app.dependency_overrides`: `get_plugin_registry` → mock registry, `get_pipeline_engine` → real `PipelineEngine` with mock stages, `get_plugin_loader` → mock loader. Helpers: `_make_spec()`, `_make_stage()` (MagicMock with `AsyncMock` start/stop/process), `_make_plugin_info()`, `_make_registry(*plugins)` (dict-backed `get`/`list_plugins`), `_make_engine(plugin_names)`. Tests: list (empty + populated + module source + **multiple plugins**), get (found + 404), stats (populated + zeroed + 404 + **stats reflecting engine processing**), enable (disabled→active, error→400, 404, **enable then GET shows active**), disable (active→disabled, 404, **disable then GET shows disabled**), reload (success with old stop + new start + stats reset, load failure keeps old, start failure rolls back, no loader 503, 404, **reload resets event_count to 0**), available (matches loaded files, no loader 503, **3 files with 1 loaded shows 2 unloaded**), validate (both file+module error, no loader 503, module not found, no source, **valid plugin returns valid:true, broken file returns errors**). Engine unit tests: `PluginProcessingStats` defaults, `get_plugin_stats()` None/found, `replace_plugin_stage()` success/missing, `register_plugin_stage()` creates stats. **Reload test gotcha**: save a reference to `info.stage` before the reload replaces it (`old_stage = info.stage`) — the reload endpoint sets `info.stage = new_stage`, so asserting `info.stage.stop.assert_called_once()` after the reload would check the *new* stage's stop, not the old one. **Validate endpoint test gotcha**: the validate endpoint uses `inspect.getmembers(cls, predicate=inspect.isfunction)` — when `cls` is a `MagicMock`, `inspect.getmembers` enumerates mock attributes and errors. Fix: use a real `PluginStage` subclass with a concrete `process()` method, set it on a mock module, and mock `loader._validate_class.return_value = None` to bypass internal validation.
+
+- **Plugin loader tests (`tests/test_plugin_loader.py`):** 37 unit tests — no DB, uses `tmp_path` for file-based plugins. Plugin source code is defined as string constants: `VALID_PLUGIN`, `FILTERING_PLUGIN` (configurable RSSI threshold), `MUTATING_PLUGIN` (uppercase EPC), `START_STOP_PLUGIN` (lifecycle tracking via class vars), `CONFIG_ACCESS_PLUGIN` (reads config dict), `CONTEXT_ACCESS_PLUGIN` (calls `context.get_enrichment`), `SYNTAX_ERROR_PLUGIN`, `NOT_A_SUBCLASS_PLUGIN`, `WRONG_CONSTRUCTOR_PLUGIN`, `CONSTRUCTOR_RAISES_PLUGIN`, `ABSTRACT_PROCESS_PLUGIN`. Helpers: `_make_context()` (MagicMock PluginContext with logger.bind chain), `_write_plugin(dir, name, src)` (writes file), `_make_spec(...)` (PluginSpec factory).
+  - `TestLoaderLoadFile` (14 tests): valid load + isinstance check, config access (`stage.threshold == 42`), context access (`stage._context is context`), filtering plugin with threshold, mutating plugin, start/stop lifecycle (class-var tracking), file not found → `PluginLoadError` "not found", syntax error → "error executing", class not found → "not found", not a subclass → "subclass", wrong constructor → "config", constructor raises → "constructor raised" + original error preserved, abstract process → "process", name set from spec.
+  - `TestLoaderLoadModule` (2 tests): loading `PluginStage` itself → rejected as abstract, nonexistent module → "could not import module".
+  - `TestLoadAll` (5 tests): all 3 succeed → 3 pairs + 0 errors, one fails → 2 pairs + 1 error with correct `plugin_name`, disabled skipped → 1 pair + 0 errors, all disabled → empty, all fail → 0 pairs + 2 errors.
+  - `TestScanDirectory` (6 tests): finds `.py` files excluding `__init__.py`, excludes `_`-prefixed files, excludes non-`.py` files, excludes directories, empty directory → `[]`, nonexistent directory → `[]`.
+  - `TestPluginSpec` (7 tests): file-only valid, module-only valid, both file+module raises `ValidationError` "only one", neither raises "exactly one", default config is `{}`, enabled defaults to `True`, config dict is preserved.
+  - `TestPluginLoadError` (3 tests): attributes (plugin_name, reason, original_error, str), repr format, `original_error=None` default.
+
+- **Plugin registry tests (`tests/test_plugin_registry.py`):** 17 unit tests — no DB, no file I/O. Uses real `PluginRegistry` and `PluginSpec` instances (not mocks). Helpers: `_make_mock_stage(name)` (MagicMock with name/enabled), `_make_spec(name, file, class_name)`.
+  - `TestPluginRegistryRegisterAndList` (2 tests): register 3 plugins → list returns all 3 names, empty registry → `[]`.
+  - `TestPluginRegistryGetByName` (2 tests): registered plugin returns `PluginInfo` with correct name/stage/spec/status, unknown name → `None`.
+  - `TestPluginRegistryUnregister` (2 tests): unregister removes plugin (is_loaded becomes False, get returns None), unregister nonexistent is no-op.
+  - `TestPluginRegistryIsLoaded` (2 tests): loaded → `True`, not loaded → `False`.
+  - `TestPluginRegistryDuplicateName` (1 test): second register with same name overwrites (len=1, stage is the newer one).
+  - `TestPluginRegistryEventCount` (3 tests): increment accumulates (10+5=15), default increment is 1, increment on nonexistent name is no-op (no raise).
+  - `TestPluginRegistryStatus` (3 tests): register with active/error/disabled status; error status preserves error message.
+  - `TestPluginInfo` (2 tests): `loaded_at` is between before/after `datetime.now(UTC)`, default `event_count` is 0.
+
+- **Plugin engine integration tests (`tests/test_plugin_engine_integration.py`):** 22 unit tests — no DB, no file I/O (except one hot-reload test using `tmp_path`). Uses concrete `PluginStage` subclasses defined in-module: `PassThroughPlugin`, `RssiFilterPlugin` (configurable threshold), `UppercaseEpcPlugin`, `MarkerPlugin` (sets `event.zone = "marker_set"`), `MarkerCheckerPlugin` (class-var records marker presence), `ErrorPlugin` (always raises `RuntimeError`). Helper: `_make_plugin(cls, name, config)` — instantiates with mock context, assigns name. Uses `CollectingStage` from conftest and `make_event()` from helpers.
+  - `TestPluginInPipeline` (1 test): pass-through plugin → all 5 events reach collector.
+  - `TestPluginFiltersEvents` (1 test): `RssiFilterPlugin` threshold=-50 → 6 of 10 events pass; all collected have rssi >= -50.
+  - `TestPluginMutatesEvents` (1 test): `UppercaseEpcPlugin` → collector sees uppercased EPC.
+  - `TestPluginOrderingRespected` (1 test): MarkerPlugin before MarkerCheckerPlugin → checker sees the marker set by the first plugin.
+  - `TestPluginErrorHandling` (4 tests): auto-disable after `max_consecutive_errors=3` (plugin.enabled=False, registry status="error", subsequent events pass through), events pass through on error (disable_on_error=False), consecutive error counter resets to 0 after successful process(), `PluginProcessingStats` records error count + `last_error` containing "RuntimeError" + `last_error_at` timestamp.
+  - `TestPluginDisableEnableRuntime` (2 tests): disable skips plugin (filter not applied, events pass through), re-enable reactivates plugin (filter applied again).
+  - `TestPluginHotReload` (2 tests): (1) in-process swap — replace PassThroughPlugin with RssiFilterPlugin via `engine.replace_plugin_stage()`, verify new filtering behavior; (2) via PluginLoader — write pass-through file, load, replace file with filtering version, invalidate `sys.modules["rfid_plugin_reloadable"]`, reload from disk, `engine.replace_plugin_stage()`, verify new behavior. Module namespace for file plugins: `rfid_plugin_{stem}`.
+  - `TestEngineLifecycle` (4 tests): start calls plugin start (no-op, no raise), stop calls plugin stop (no-op, no raise), `BadStartPlugin` raises in start() → stage is auto-disabled (`plugin.enabled=False`, start() itself doesn't propagate), stop iterates in reverse order (verified via `TrackingPlugin` recording stop order).
+  - `TestEngineIntrospection` (4 tests): `get_stage_by_name()` returns plugin / `None`, `get_stage(type)` by class type, `get_stages_info()` includes `is_plugin=True` + `enabled=True`, `register_plugin_stage()` adds to `_plugin_names` + `_plugin_stats` + `stages`.
+
+- **Example plugin tests (`tests/test_example_plugins.py`):** 30 unit tests — no DB, no HTTP. Imports plugins directly from `plugins.examples.*`. Shared helper: `_make_context(*, enrichment_cache)` — MagicMock PluginContext with `logger.bind` chain, `http_client` as `AsyncMock(spec=httpx.AsyncClient)`, mock `session_factory`; `get_enrichment(epc)` delegates to the optional enrichment cache dict. Uses `make_event()` from `tests.helpers`.
+  - `TestRssiLoggerPlugin` (4 tests): all events pass through unchanged (`result is events`), structured log messages emitted for each event (logger.info call count >= 2), respects custom `log_level: "debug"` config (logger.debug called), `stage_type == "rssi_logger"`.
+  - `TestEpcTransformerStripPrefix` (3 tests): strips prefix from matching EPC ("E2801234ABCD" → "1234ABCD"), non-matching EPC unchanged, `get_stats()` returns `transformed=2, errors=0, action="strip_prefix", prefix="E280"`.
+  - `TestEpcTransformerAddPrefix` (2 tests): adds prefix ("ABC123" → "SITE1_ABC123"), idempotent when prefix already present ("SITE1_ABC123" unchanged).
+  - `TestEpcTransformerCase` (2 tests): `uppercase` action, `lowercase` action.
+  - `TestEpcTransformerValidation` (3 tests): invalid action raises `ValueError("Invalid action")`, `strip_prefix` with empty prefix raises `ValueError("non-empty")`, `add_prefix` without prefix raises `ValueError("non-empty")`.
+  - `TestHttpForwarderPlugin` (6 tests): all events pass through (never filters), HTTP POST requests made (3 events with `batch_size=1` → 3 `client.request` calls, verified after `asyncio.sleep(0.1)` for fire-and-forget tasks), network error (`httpx.ConnectError`) doesn't disrupt pipeline (events still returned, `stats["errors"] >= 1`), zone filter (only "dock-1" forwarded, 1 request for 3 events), empty URL raises `ValueError("url")`, invalid method ("DELETE") raises `ValueError("Invalid method")`.
+  - `TestThresholdAlertRssiAnomaly` (4 tests): RSSI above min_rssi triggers alert (`alerts_fired=1`), RSSI below threshold → no alert, events always pass through regardless of alerting, enrichment `product_name` included in alert payload (verified via logger.warning call).
+  - `TestThresholdAlertCooldown` (3 tests): same EPC + same rule type suppressed within cooldown window (`alerts_suppressed=1`), cooldown expires after `cooldown_seconds=0.1` + `asyncio.sleep(0.15)` → second alert fires, different EPCs alert independently (no cross-EPC cooldown).
+  - `TestThresholdAlertUnexpectedZone` (3 tests): event in zone not in `expected_zones` triggers alert, event in expected zone → no alert, event with `zone=None` → no alert.
+  - `TestDatabaseWriterPlugin` (4 tests): events accumulated per-EPC in `_accumulator` dict (2 reads for same EPC → `read_count=2`), all events pass through, `stage_type == "custom_db_writer"`, `get_stats()` returns `buffered_epcs=2, total_flushed=0, table_name, table_created=True`.
+  - **Testing pattern for example plugins:** Import plugin class inside each test method (`from plugins.examples.rssi_logger import RssiLoggerPlugin`) to avoid module-level import issues. For `DatabaseWriterPlugin`: mock `session_factory` to return an `AsyncMock` session with `__aenter__`/`__aexit__`; set `plugin._table_created = True` to skip `start()` and its background task + table creation. For `HttpForwarderPlugin`: use `asyncio.sleep(0.1)` after `process()` to let fire-and-forget `asyncio.create_task` calls execute before asserting on mock call counts. The `test_events_pass_through` test for HttpForwarder produces a harmless `RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited` — this is cosmetic (fire-and-forget task calling `response.raise_for_status()` on an AsyncMock) and does not affect test validity.
+
+- **UI dashboard (`ui/` + `api/ui.py`):** React 18 SPA served from FastAPI at `/ui/`. Built with Vite (base path `/ui/`), Tailwind CSS, TypeScript, React Router v6. Key design points:
+  - **Build:** `npm run build` in `ui/` runs `tsc && vite build` → `ui/dist/` (committed to repo so Docker containers serve the UI without Node.js). Also available via `.\scripts\build-ui.ps1` (PowerShell wrapper). Requires Node.js (dev machine only, not in the container image). Build output: `index.html` + `assets/index-{hash}.js` + `assets/index-{hash}.css`.
+  - **Dev server:** `npm run dev` in `ui/` starts Vite at `:5173` with proxy: `/api` → `http://localhost:8000`. This means the React dev server and the FastAPI backend run on different ports; the proxy ensures API calls from the browser reach the backend without CORS issues. Hot module replacement (HMR) is enabled for instant feedback during UI development.
+  - **`ui/package.json` scripts:** `dev` (Vite dev server), `build` (`tsc && vite build`), `preview` (Vite preview of production build).
+
+- **FastAPI UI serving (`api/ui.py`):** The `mount_ui(app)` function is called in `create_app()` **after** all API routers are registered, ensuring API routes take priority over the UI catch-all. Key implementation details:
+  - **Static assets mount:** `app.mount("/ui/assets", StaticFiles(directory=str(assets_dir)), name="ui-assets")` — serves the hashed JS/CSS bundles from `ui/dist/assets/`. Mounted as a Starlette `StaticFiles` app (not a route), so it handles its own 404s for missing files.
+  - **Catch-all SPA route:** `@app.get("/ui/{path:path}")` — serves `index.html` for any `/ui/*` path that doesn't match a static asset. This enables React Router's client-side routing (e.g. `/ui/zones`, `/ui/tags/E280...`) to work on direct navigation and page refresh. Returns `HTMLResponse` (reads `index.html` as text, not `FileResponse`).
+  - **Root redirect:** `@app.get("/")` → `RedirectResponse(url="/ui/", status_code=302)` — convenience redirect so navigating to the bare host lands on the dashboard.
+  - **Favicon:** `@app.get("/ui/favicon.ico")` → `FileResponse` from `ui/dist/favicon.ico`.
+  - **Graceful degradation:** `_UI_DIST` path is resolved at import time via `Path(__file__).resolve().parent.parent.parent.parent / "ui" / "dist"`. If the directory doesn't exist, `mount_ui()` logs a warning and returns immediately — no routes are registered, and the API functions normally without the UI. The warning includes a hint to run `npm run build`.
+  - **Registration in `api/app.py`:** `mount_ui(app)` is called as the last step in `create_app()`, after `app.include_router(webhooks_router)`. Order matters: API routers registered first take priority in route matching.
+
+- **Typed API client (`ui/src/api/client.ts`):** Comprehensive TypeScript client wrapping `fetch` for all backend endpoints. Key design points:
+  - **Base URL:** `const BASE_URL = '/api/v1'` — all paths are relative to the same origin (works in both dev proxy and production same-origin serving).
+  - **`ApiError` class:** Extends `Error`; carries `status: number`, `statusText: string`, `body: unknown` (parsed JSON if possible, raw text otherwise). Thrown on any non-2xx response. UI components catch this to show error states with appropriate detail.
+  - **`request<T>(path, init?)` helper:** Central fetch wrapper. Sets `Content-Type: application/json` header by default. On 204 responses, returns `undefined as T` (for DELETE endpoints). On non-2xx, attempts `res.json()` then falls back to `res.text()` for the error body.
+  - **`buildQuery<T extends object>(params?)` helper:** Converts typed query parameter objects to URL query strings. Filters out `undefined`, `null`, and empty string values. Returns empty string when no params remain. Generic signature avoids TypeScript strict-mode errors when passing typed interfaces (TS doesn't allow `interface` types to be assigned to `Record<string, unknown>` without an index signature).
+  - **Endpoint coverage — all 40+ backend endpoints are typed:**
+    - Health: `getHealth()` → `HealthCheck`, `getReady()` → `ReadyCheck` (these hit `/health` and `/ready` directly, not under `/api/v1`)
+    - System: `getSystemStatus()` → `SystemStatus`, `getSystemConfig()`, `getPipelineStages()` → `PipelineStageDetail[]`, `enablePipelineStage(name)`, `disablePipelineStage(name)`, `triggerRetention()`
+    - Zones: `getZones()` → `ZoneStatus[]`, `getZoneDetail(name)` → `ZoneStatus` (with `tags`), `getZoneEvents(zone, params?)` → `PaginatedResponse<ZoneEventResponse>`, `getZoneAnalytics(zone, params?)` → `ZoneAnalytics`
+    - Tags: `getTags(params?)` → `PaginatedResponse<TagPresence>`, `searchTags(params)` → `PaginatedResponse<TagTrack>`, `getTagDetail(epc)` → `TagTrack`, `getTagReadsForEpc(epc, params?)`, `getTagEventsForEpc(epc, params?)`
+    - Tag Reads: `getTagReads(params?)` → `PaginatedResponse<TagRead>`, `getLatestReads(params?)` → `PaginatedResponse<TagRead>`
+    - Readers: `getReaders()` → `ReaderStatus[]`, `getReaderDetail(name)`, `startReader(name, preset?)`, `stopReader(name)`, `getReaderConfig(name)`, `updateReaderConfig(name, config, confirm?)`, `configureReaderMqtt(name, host, port?)`
+    - Plugins: `getPlugins()` → `PluginInfo[]`, `getPluginDetail(name)`, `getPluginStats(name)` → `PluginStats`, `enablePlugin(name)`, `disablePlugin(name)`, `reloadPlugin(name)`, `getAvailablePlugins()` → `PluginAvailable[]`, `validatePlugin(spec)` → `PluginValidation`
+    - Item Master: `getItems(params?)` → `ItemListResponse`, `getItemDetail(epc)` → `ItemMaster`, `createItem(item)`, `updateItem(epc, updates)`, `deleteItem(epc)`, `getItemStats()` → `ItemMasterStats`, `bulkUpsertItems(items)`
+    - Webhooks: `getWebhooks()` → `WebhookConfig[]`, `getWebhook(id)`, `createWebhook(webhook)`, `updateWebhook(id, updates)`, `deleteWebhook(id)`, `testWebhook(id)` → `WebhookTestResult`, `getWebhookStats(id)` → `WebhookDeliveryStats`
+  - **TypeScript interfaces mirror backend Pydantic schemas:** `SystemStatus`, `TagRead`, `TagPresence`, `TagTrack`, `ZoneStatus`, `ZoneAnalytics`, `ZoneEventResponse`, `ReaderStatus`, `PluginInfo`, `PluginStats`, `ItemMaster`, `ItemMasterStats`, `WebhookConfig`, `WebhookDeliveryStats`, `EnrichmentData`, `PaginatedResponse<T>`, etc. Dates are represented as `string` (ISO 8601) since JSON doesn't have a native date type.
+  - **All path parameters are `encodeURIComponent()`-wrapped** to handle EPCs and names containing special characters.
+
+- **WebSocket hook (`ui/src/hooks/useWebSocket.ts`):** `useEventStream(options?)` — React hook managing a WebSocket connection to `/api/v1/ws/events`.
+  - **Options:** `epc?: string` (exact EPC filter), `zone?: string` (zone filter), `eventTypes?: string[]` (e.g. `["read", "zone_entry"]`), `onTagRead?: (event: TagRead) => void`, `onZoneEvent?: (eventType: string, event: ZoneEventResponse) => void`, `onHeartbeat?: () => void`, `enabled?: boolean` (default `true`, set `false` to disconnect).
+  - **URL construction:** Builds `ws://` or `wss://` URL using `window.location.protocol` and `window.location.host`. Query params: `epc`, `zone`, `event_types` (comma-joined). URL is memoised via `useCallback` on the filter params.
+  - **Auto-reconnect:** On `ws.onclose`, schedules reconnection with exponential backoff: starts at 1s (`MIN_BACKOFF_MS`), doubles each time, caps at 30s (`MAX_BACKOFF_MS`). Backoff resets to 1s on successful `ws.onopen`.
+  - **Callback stability:** `onTagRead`, `onZoneEvent`, `onHeartbeat` are stored in `useRef` and read from `.current` inside the WebSocket `onmessage` handler. This prevents the effect from re-running when callback references change (common React pattern for event handlers in effects).
+  - **Message dispatch:** Parses `JSON.parse(ev.data)` as `{ type, data?, timestamp? }`. Routes by `type`: `"heartbeat"` → `onHeartbeat`, `"tag_read"` → `onTagRead(data as TagRead)`, anything else (zone events) → `onZoneEvent(type, data as ZoneEventResponse)`. Malformed messages are silently ignored.
+  - **Cleanup:** Effect cleanup sets `unmounted = true`, clears the reconnect timer, sets `ws.onclose = null` (prevents reconnect on intentional close), then calls `ws.close()`.
+  - **Return value:** `{ connected: boolean, lastEvent: unknown | null, error: string | null }`.
+
+- **Layout component (`ui/src/components/Layout.tsx`):** App shell with collapsible sidebar and top status bar.
+  - **Sidebar:** 8 navigation links using `NavLink` from React Router: Dashboard (`/`), Zones (`/zones`), Tags (`/tags`), Readers (`/readers`), Item Master (`/items`), Pipeline (`/pipeline`), Plugins (`/plugins`), System (`/system`). Icons from Lucide React (`LayoutDashboard`, `MapPin`, `Tag`, `Radio`, `Database`, `Activity`, `Plug`, `Settings`). Active link styled with `bg-sidebar-active text-sidebar-text-active`. Collapsed mode: sidebar width shrinks from `w-56` to `w-16`, labels hidden, icons centered. Collapse state in `useState` (not persisted).
+  - **Top bar:** Left side: system status dot (green/yellow/red via `STATUS_COLORS` map of `healthy`/`degraded`/`unhealthy`), status text, MQTT connection indicator (`Wifi`/`WifiOff` icons with `text-status-healthy`/`text-status-unhealthy` colors). Right side: active tag count (`Cpu` icon), version badge (monospace, slate background).
+  - **Status polling:** `useEffect` with `setInterval(fetchStatus, 5_000)` calls `getSystemStatus()`. Failures are silently swallowed (status remains stale). Cleanup clears the interval.
+  - **Content area:** `<Outlet />` from React Router renders the matched child route's component. The main area has `overflow-y-auto` and `p-6` padding.
+  - **Transition:** Sidebar width change uses `transition-[width] duration-200` for smooth animation.
+
+- **App and routing (`ui/src/App.tsx` + `ui/src/main.tsx`):**
+  - **`main.tsx`:** `ReactDOM.createRoot(document.getElementById('root')!)` → `<React.StrictMode>` → `<BrowserRouter basename="/ui">` → `<App />`. The `basename="/ui"` ensures all React Router links are prefixed with `/ui` (e.g. `<NavLink to="/zones">` navigates to `/ui/zones`).
+  - **`App.tsx`:** `<Routes>` → `<Route element={<Layout />}>` → `<Route index element={<Dashboard />} />`. The `Layout` wraps all pages. Additional page routes will be added as children of the `Layout` route.
+  - **`Dashboard.tsx`:** Placeholder page — heading + description text. To be replaced with actual dashboard content.
+
+- **Tailwind CSS styling (`ui/tailwind.config.js` + `ui/src/styles/globals.css`):**
+  - **Content paths:** `['./index.html', './src/**/*.{ts,tsx}']` — Tailwind scans these files for class names to include in the output CSS.
+  - **Custom color palette (`theme.extend.colors`):**
+    - `brand` — full 50–950 blue scale (`#eff6ff` → `#172554`), used for active states and primary accents.
+    - `status.healthy` — `#22c55e` (green), `status.degraded` — `#eab308` (yellow), `status.unhealthy` — `#ef4444` (red). Used for the system status dot and connection indicators.
+    - `surface` — `DEFAULT: #ffffff`, `secondary: #f8fafc`, `tertiary: #f1f5f9`. Background colors for content areas.
+    - `sidebar` — `DEFAULT: #1e293b` (dark slate), `hover: #334155`, `active: #0f172a` (deepest), `text: #94a3b8` (muted), `text-active: #f8fafc` (bright). Used throughout the sidebar component.
+  - **Custom font:** `mono: ['JetBrains Mono', 'Fira Code', 'ui-monospace', 'monospace']` — used for the version badge and code displays.
+  - **`globals.css`:** Three Tailwind directives (`@tailwind base/components/utilities`) + `@layer base { body { @apply min-h-screen; } }`.
+
+- **Vite config (`ui/vite.config.ts`):**
+  - `base: '/ui/'` — all asset URLs in the built `index.html` are prefixed with `/ui/` (e.g. `/ui/assets/index-{hash}.js`). This matches the FastAPI mount point.
+  - `build.outDir: 'dist'` — relative to `ui/` → `ui/dist/`.
+  - `build.emptyOutDir: true` — cleans dist before each build.
+  - `server.port: 5173` — default Vite dev server port.
+  - `server.proxy: { '/api': { target: 'http://localhost:8000', changeOrigin: true } }` — dev-only proxy so the React dev server forwards API calls to the FastAPI backend.
+  - Uses `@vitejs/plugin-react` for JSX transform and Fast Refresh.
+
+- **Build script (`scripts/build-ui.ps1`):** PowerShell script that `Push-Location ui`, runs `npm install` then `npm run build`, and `Pop-Location`. Wrapped in `try/finally` to ensure `Pop-Location` runs even on error. `$ErrorActionPreference = 'Stop'` so `npm` failures abort the script.
+
 ## Known Gotchas
 
 - **structlog 25.x:** Use `structlog.processors.JSONRenderer()` not `structlog.JSONRenderer()`. Use `structlog.stdlib.LoggerFactory()` not `PrintLoggerFactory()` when using `filter_by_level`.
+- **Node.js on Windows/Git Bash:** Node.js installed via winget at `C:\Program Files\nodejs\`. Not on Git Bash PATH by default; use `export PATH="/c/Program Files/nodejs:$PATH"` before `npm` commands.
 - **Docker on Windows:** Docker Desktop binary is at `C:\Program Files\Docker\Docker\resources\bin\docker.exe` — may not be on PATH in all shells.
 - **`docker cp` on Windows/Git Bash:** MSYS path conversion mangles Windows source paths with `\\?\` prefix, causing "io: read/write on closed pipe". Workaround — pipe content via stdin instead:
   ```bash
@@ -535,12 +794,28 @@ Dev: `pytest==8.3.4`, `pytest-asyncio==0.25.3`, `pytest-cov==6.0.0`
 - **WAL `Path.stem` on double-extension files:** `Path("uuid.wal.json").stem` returns `"uuid.wal"` (only strips the last extension), not `"uuid"`. This caused `mark_complete()` to look for `"uuid.wal.wal.json"` (nonexistent), leaving WAL files on disk after successful replay. Fix: `f.name.removesuffix(".wal.json")` in `get_pending()`.
 - **Testing asyncio.Queue backpressure counter:** `asyncio.Queue.put()` calls `self.full()` three times per successful put: (1) `process()`'s explicit `if` check, (2) `Queue.put()`'s `while` guard, (3) `Queue.put_nowait()`'s `if` guard. To test only the counter increment without blocking, use `MagicMock(side_effect=[True, False, False])` — the first `True` fires the counter, the two `False` values let `put()` complete without suspending. Never patch `full()` to always return `True`; this traps `Queue.put()` in an infinite `while` loop.
 - **`asyncio.wait_for` + blocking `Queue.put()` on Windows:** On Python 3.11 Windows (ProactorEventLoop), wrapping a coroutine that blocks on `asyncio.Queue.put()` inside `asyncio.wait_for(coro, timeout)` can hang indefinitely — the timeout callback never fires because the event loop's selector gets stuck. Avoid using `wait_for` around any code that may block on a full queue. Test back-pressure behaviour by mocking `full()` instead of genuinely filling the buffer.
+- **`system.py` DB health check is not injectable via `Depends`:** `get_system_status()` in `api/routes/system.py` calls the session factory directly (not through a `Depends` parameter), so `app.dependency_overrides` cannot intercept it. In tests, patch the module-local name: `with patch("rfid_middleware.api.routes.system._get_sf", return_value=mock_sf):`.
+- **WebSocket event routing tests: avoid cross-thread asyncio.Queue interactions:** `starlette.testclient.TestClient` runs the ASGI app in a separate thread with its own event loop. Publishing events from the test's event loop into queues owned by the app's event loop is unsafe. Pattern: test connection/disconnect behavior via `TestClient`; test event routing (publish → queue entry) by calling `SubscriptionManager` methods directly in pure synchronous or async unit tests, bypassing the HTTP stack entirely.
+- **Circular import: `settings.py` importing from `pipeline` subpackages:** When `config/settings.py` imports from any `rfid_middleware.pipeline.*` module, Python initialises all parent `__init__.py` files in the chain. If those inits eagerly import `context.py` (which imports `AppSettings` from `settings.py`), a circular import occurs at module load time. The fix applied in this project: (1) `pipeline/plugins/__init__.py` provides all exports via `__getattr__` (no eager submodule imports); (2) `pipeline/__init__.py` provides `PluginContext` via `__getattr__` instead of a top-level import; (3) `pipeline/plugin_base.py` imports `PluginContext` under `TYPE_CHECKING` only. The safe anchor point is `pipeline/plugins/spec.py` — it has **zero** `rfid_middleware` imports and can be imported by `settings.py` directly. General rule: any module that `settings.py` needs at import time must have no upward dependency on `settings.py`; use `TYPE_CHECKING` and `__getattr__` to defer the rest.
+
+- **Vite `index.html` script src with `base` path:** When `base: '/ui/'` is set in `vite.config.ts`, the `<script src="...">` in `index.html` must use a path **relative to index.html** (e.g. `/src/main.tsx`), NOT the base-prefixed path (`/ui/src/main.tsx`). Vite rewrites the path during build to include the base prefix in the output. Using the base-prefixed path in the source causes Rollup to fail with "failed to resolve import".
 
 ## Coding Conventions
 
+### Python (backend)
 - Python 3.11+, `from __future__ import annotations` in all files
 - asyncio throughout — no sync database or HTTP calls
 - Type hints on all function signatures
 - Pydantic v2 models with `model_config` (not v1 Config class)
 - `pathlib.Path` for file operations
 - structlog for all application logging (not stdlib `logging` directly)
+
+### TypeScript/React (UI)
+- TypeScript strict mode (`strict: true` in tsconfig) — all code must type-check with `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`
+- Named exports only (no default exports) — e.g. `export function App()`, `export function Layout()`
+- Functional components with hooks (no class components)
+- Tailwind CSS utility classes for all styling — no CSS modules, no styled-components, no inline `style` props
+- API response types use `string` for dates (ISO 8601 from JSON) — parse with `date-fns` when formatting for display
+- All API path parameters wrapped in `encodeURIComponent()`
+- Callbacks passed to hooks via `useRef` to avoid effect re-runs
+- `ui/dist/` is committed to the repo — rebuild after any UI source changes

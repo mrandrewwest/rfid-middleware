@@ -199,3 +199,49 @@ retention_purged_total = Counter(
     "Approximate number of records purged by data retention, labeled by table",
     ["table"],
 )
+
+# Per-stage pipeline metrics
+pipeline_stage_process_seconds = Histogram(
+    "pipeline_stage_process_seconds",
+    "Time spent inside a single pipeline stage's process() call, labeled by stage name",
+    ["stage"],
+    buckets=[0.0001, 0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0],
+)
+
+pipeline_plugin_errors_total = Counter(
+    "pipeline_plugin_errors_total",
+    "Total unhandled exceptions raised by plugin stages during process()",
+    ["stage"],
+)
+
+# Per-plugin pipeline metrics (updated by the engine's per-stage instrumentation)
+plugin_events_processed_total = Counter(
+    "plugin_events_processed_total",
+    "Total tag read events received by a plugin stage",
+    ["plugin_name"],
+)
+
+plugin_events_passed_total = Counter(
+    "plugin_events_passed_total",
+    "Total tag read events passed through by a plugin stage",
+    ["plugin_name"],
+)
+
+plugin_events_filtered_total = Counter(
+    "plugin_events_filtered_total",
+    "Total tag read events filtered (dropped) by a plugin stage",
+    ["plugin_name"],
+)
+
+plugin_errors_total = Counter(
+    "plugin_errors_total",
+    "Total errors raised by a plugin stage during process()",
+    ["plugin_name"],
+)
+
+plugin_process_duration_seconds = Histogram(
+    "plugin_process_duration_seconds",
+    "Time spent inside a plugin stage's process() call",
+    ["plugin_name"],
+    buckets=[0.0001, 0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0],
+)
